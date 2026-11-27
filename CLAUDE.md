@@ -390,7 +390,21 @@ failures being the already-documented pre-existing cold-start `/health`
 and `weighing-stream` flakes; admin-ui `typecheck` clean, 50/50 passing —
 one unrelated worker-startup flake on `LoginPage.test.tsx` in that same
 container run). See `docs/plans/2026-11-24-bidirectional-plate-deduction-plan.md`
-and master plan §5/§11. **Not yet deployed to any production install.**
+and master plan §5/§11.
+
+**Redeploy (2026-11-24):** the bidirectional plate-deduction feature above
+(schema change: `tickets.entry_confidence_level`/
+`entry_plate_char_believe`, migration `0004_tidy_ares.sql`) was deployed to
+this production install. Verified via the Alpine container
+(`lint`/`typecheck`/`build` clean; `test` 452/452 core-service + 15/15
+print-bridge + 11/11 scale-bridge, no flake this run; admin-ui build clean
+as part of the same workspace build). Live `tare.sqlite` backed up online
+(`better-sqlite3` `.backup()`) to
+`data/backup-before-rebuild-20261124/tare.online-backup.sqlite` and the
+prior image tagged `docker-core-service:rollback-20261124` before
+rebuilding. Post-deploy: container healthy, migration applied
+(`entry_confidence_level`/`entry_plate_char_believe` columns present),
+ticket count unchanged (975 / last id 980), no errors in startup logs.
 
 **Plate-normalization module, wired into the camera flow (2026-11-29).** A
 new, previously-isolated module (`core-service/src/domain/plate-normalization.ts`)
