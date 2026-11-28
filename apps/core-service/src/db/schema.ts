@@ -160,3 +160,10 @@ export const truckAuditLog = sqliteTable('truck_audit_log', {
   payload: text('payload'),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 });
+
+export const plates = sqliteTable('plates', {
+  plateNumber: text('plate_number').primaryKey(),
+  origin: text('origin'),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+  updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
+});
