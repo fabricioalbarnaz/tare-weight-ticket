@@ -406,6 +406,26 @@ rebuilding. Post-deploy: container healthy, migration applied
 (`entry_confidence_level`/`entry_plate_char_believe` columns present),
 ticket count unchanged (975 / last id 980), no errors in startup logs.
 
+**Unified entrance/exit event timeline (2026-11-26):** a new Admin UI
+screen (`/timeline`, `TimelinePage.tsx`) and backing
+`GET /api/admin/timeline` route show raw camera/scale events (accepted
+and discarded) interleaved with business-decision audit log entries,
+newest first, filterable by plate and a date range defaulting to the
+current day. Backed by a new `TicketRepository.listTimelineEvents`
+query — no schema/migration change, it only joins `rawEvents` and
+`ticketAuditLog`. See master plan §11.
+
+**Redeploy (2026-11-26):** the unified timeline feature above (no schema
+change, business-logic/UI only) was deployed to this production install.
+Verified via the Alpine container (`lint`/`typecheck`/`build` clean;
+`test` 460/460 core-service + 15/15 print-bridge + 11/11 scale-bridge, no
+flake this run; admin-ui build clean as part of the same workspace
+build). Live `tare.sqlite` backed up online (`better-sqlite3` `.backup()`)
+to `data/backup-before-rebuild-20261126/tare.online-backup.sqlite` and
+the prior image tagged `docker-core-service:rollback-20261126` before
+rebuilding. Post-deploy: container healthy, ticket count unchanged
+(1055 / last id 1060), no errors in startup logs.
+
 **Plate-normalization module, wired into the camera flow (2026-11-29).** A
 new, previously-isolated module (`core-service/src/domain/plate-normalization.ts`)
 is now wired into both camera webhook handlers, right after
