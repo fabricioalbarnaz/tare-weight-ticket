@@ -10,7 +10,7 @@
 export const TICKET_STATUSES = ['OPEN', 'CLOSED', 'ANOMALY'] as const;
 export type TicketStatus = (typeof TICKET_STATUSES)[number];
 
-export const RAW_EVENT_SOURCES = ['camera_entrance', 'camera_exit', 'scale'] as const;
+export const RAW_EVENT_SOURCES = ['camera_entrance', 'camera_exit', 'scale', 'plate_normalization'] as const;
 export type RawEventSource = (typeof RAW_EVENT_SOURCES)[number];
 
 export interface Ticket {

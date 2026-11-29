@@ -14,6 +14,7 @@ import type { PrintClient } from './printing/print-client.js';
 import { createPrintService } from './printing/print-service.js';
 import { registerCameraRoutes } from './camera/routes.js';
 import { loadCameraConfig } from './camera/config.js';
+import { loadPlateNormalizationConfig } from './domain/plate-normalization-config.js';
 import { loadTicketConfig } from './tickets/config.js';
 import { registerPrintRoutes } from './printing/routes.js';
 import { registerAdminRoutes } from './admin/routes.js';
@@ -82,8 +83,11 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   app.get('/health', async () => ({ status: 'ok' }));
 
   const cameraConfig = loadCameraConfig();
+  const plateNormalizationConfig = loadPlateNormalizationConfig();
 
   registerCameraRoutes(app, {
+    db: options.db,
+    plateNormalizationConfig,
     sessionService,
     scaleClient: options.scaleClient,
     driverSignalAdapter: options.driverSignalAdapter,

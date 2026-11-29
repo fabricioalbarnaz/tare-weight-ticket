@@ -18,6 +18,13 @@ export function parseRequiredSecret(name: string, value: string | undefined, min
   return value;
 }
 
+export function parseBoolean(name: string, value: string | undefined, fallback: boolean): boolean {
+  if (value === undefined) return fallback;
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  throw new Error(`Invalid ${name}: "${value}" is not "true" or "false"`);
+}
+
 export function parseOptionalUrl(name: string, value: string | undefined): string | undefined {
   if (!value) return undefined;
 

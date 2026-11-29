@@ -461,6 +461,21 @@ describe('GET /api/admin/unresolved-events', () => {
 
     expect(response.json().total).toBe(1);
   });
+
+  it('excludes plate_normalization events even though they are never linked to a ticket', async () => {
+    const cookie = await loginCookie();
+    repo.recordRawEvent('camera_entrance', { plate: '', raw: 'unreadable' });
+    repo.recordRawEvent('plate_normalization', {
+      direction: 'entrance',
+      readPlate: 'JB37C65',
+      correctedPlate: 'JBA7C65',
+      correctionMethod: 'recurring_table',
+    });
+
+    const response = await app.inject({ method: 'GET', url: '/api/admin/unresolved-events', headers: { cookie } });
+
+    expect(response.json().total).toBe(1);
+  });
 });
 
 describe('GET /api/admin/timeline', () => {
@@ -500,6 +515,37 @@ describe('GET /api/admin/timeline', () => {
     expect(body.total).toBe(1);
     expect(body.items[0].discarded).toBe('no_matching_ticket_for_exit');
     expect(body.items[0].ticketId).toBeNull();
+  });
+
+  it('surfaces a plate correction as its own item, with the corrected plate and the method used', async () => {
+    const cookie = await loginCookie();
+    repo.recordRawEvent('plate_normalization', {
+      direction: 'entrance',
+      readPlate: 'JB37C65',
+      correctedPlate: 'JBA7C65',
+      correctionMethod: 'recurring_table',
+      plate: 'JBA7C65',
+    });
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/admin/timeline?plate=JBA7C65',
+      headers: { cookie },
+    });
+
+    const body = response.json();
+    expect(body.total).toBe(1);
+    expect(body.items[0]).toMatchObject({
+      kind: 'raw_event',
+      source: 'plate_normalization',
+      plate: 'JBA7C65',
+      ticketId: null,
+      payload: {
+        readPlate: 'JB37C65',
+        correctedPlate: 'JBA7C65',
+        correctionMethod: 'recurring_table',
+      },
+    });
   });
 });
 

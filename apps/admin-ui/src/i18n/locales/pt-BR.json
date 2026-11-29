@@ -134,7 +134,8 @@
     "sources": {
       "camera_entrance": "Câmera de entrada",
       "camera_exit": "Câmera de saída",
-      "scale": "Balança"
+      "scale": "Balança",
+      "plate_normalization": "Placa corrigida"
     }
   },
   "timeline": {
@@ -163,6 +164,14 @@
       "duplicate_plate_read": "Descartado — leitura duplicada da mesma placa",
       "preempted_by_new_plate": "Descartado — captura interrompida por uma nova placa",
       "no_matching_ticket_for_exit": "Descartado — nenhum ticket correspondente para esta saída"
+    },
+    "correction": {
+      "plates": "{{readPlate}} → {{correctedPlate}}",
+      "method": {
+        "recurring_table": "tabela de placas recorrentes",
+        "ocr_format_fallback": "confusão de caractere OCR (formato)",
+        "confusion_table_fallback": "confusão de caractere OCR + tabela"
+      }
     }
   },
   "internalTrucks": {

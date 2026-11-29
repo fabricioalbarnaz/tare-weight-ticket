@@ -134,7 +134,8 @@
     "sources": {
       "camera_entrance": "Entrance camera",
       "camera_exit": "Exit camera",
-      "scale": "Scale"
+      "scale": "Scale",
+      "plate_normalization": "Plate corrected"
     }
   },
   "timeline": {
@@ -163,6 +164,14 @@
       "duplicate_plate_read": "Discarded — duplicate read of the same plate",
       "preempted_by_new_plate": "Discarded — capture interrupted by a new plate",
       "no_matching_ticket_for_exit": "Discarded — no matching ticket for this exit"
+    },
+    "correction": {
+      "plates": "{{readPlate}} → {{correctedPlate}}",
+      "method": {
+        "recurring_table": "recurring-plates table",
+        "ocr_format_fallback": "OCR character confusion (format)",
+        "confusion_table_fallback": "OCR character confusion + table"
+      }
     }
   },
   "internalTrucks": {

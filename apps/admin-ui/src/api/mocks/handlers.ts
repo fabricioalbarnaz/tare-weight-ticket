@@ -353,7 +353,10 @@ export const handlers = [
     const page = Number(url.searchParams.get('page') ?? '1');
     const pageSize = Number(url.searchParams.get('pageSize') ?? '20');
 
-    let items = store.rawEvents.filter((e) => e.linkedTicketId === null);
+    // plate_normalization rows are informational, never linked to a
+    // ticket by design, and excluded here unconditionally — same as the
+    // real listUnresolvedEvents (see tickets/repository.ts).
+    let items = store.rawEvents.filter((e) => e.linkedTicketId === null && e.source !== 'plate_normalization');
     if (source) items = items.filter((e) => e.source === source);
     items = [...items].sort((a, b) => b.id - a.id);
 

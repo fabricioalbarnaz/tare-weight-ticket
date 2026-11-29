@@ -35,6 +35,18 @@ describe('TimelinePage', () => {
     expect(screen.queryByText('XYZ9876')).not.toBeInTheDocument();
   });
 
+  it('shows a plate-normalization correction as its own item, with both plates and the method used', async () => {
+    renderApp({ route: '/login' });
+    const user = await loginAsAdmin();
+
+    await user.click(await screen.findByRole('link', { name: /timeline/i }));
+    await waitFor(() => screen.getByTestId('timeline-list'));
+
+    expect(screen.getByText(/plate corrected/i)).toBeInTheDocument();
+    expect(screen.getByText('JB37C65 → JBA7C65')).toBeInTheDocument();
+    expect(screen.getByText(/recurring-plates table/i)).toBeInTheDocument();
+  });
+
   it('shows an empty state when the filter matches nothing', async () => {
     renderApp({ route: '/login' });
     const user = await loginAsAdmin();

@@ -392,6 +392,79 @@ one unrelated worker-startup flake on `LoginPage.test.tsx` in that same
 container run). See `docs/plans/2026-11-24-bidirectional-plate-deduction-plan.md`
 and master plan §5/§11. **Not yet deployed to any production install.**
 
+**Plate-normalization module, wired into the camera flow (2026-11-29).** A
+new, previously-isolated module (`core-service/src/domain/plate-normalization.ts`)
+is now wired into both camera webhook handlers, right after
+`normalizeCameraPayload` and before any debounce/preemption check or the
+scale read — so a corrected plate drives the rest of that reading's entire
+flow (debounce keys, scale-preemption keying, ticket matching) exactly
+like a plate the camera read cleanly. It runs on
+`readQuality.readPlate`/`confidenceLevel`/`plateCharBelieve` (the
+pre-reliability-filter read), not the already-gated `rawPlate`, so a
+reading the existing 70%-confidence gate (`MIN_CONFIDENCE_LEVEL`,
+`camera/normalize.ts`) would otherwise discard outright as unreadable
+still gets a chance to be rescued first; if normalization can't fix it,
+it falls through to that same discard, unchanged. The camera's own raw
+event (`readQuality`, as logged to `raw_events`) is never altered by a
+correction — only the business-logic plate (`rawPlate`) is replaced, so
+`raw_events`/the timeline always keep a record of exactly what the camera
+read, alongside whatever the system corrected it to.
+
+The module tries four things in order, stopping at the first that
+resolves the read: (1) the plate already matches a recognized format
+(Brazil old/Mercosul, Argentina old/Mercosul, Uruguay —
+`domain/plate.ts`'s `isValidPlateFormat`), left as-is; (2) exactly one
+plate in the new `plates` table (recurring plates, ~2,207 rows
+one-time-imported 2026-11-28 from the company's own historical plate
+log/spreadsheet, `scripts/plates-import-20261128.sql`) differs from the
+reading by exactly one character at a position the camera itself flagged
+low-confidence (`<=95`); (3) a known OCR character-confusion substitution
+(`O/0`, `I/1`, `B/8`, `S/5`, `Z/2`, `D/0`, `D/O`, `3/8`, `6/8` — see
+`docs/Leitura de placas veiculares por câmeras com OCR.md`) at the single
+lowest-confidence character turns the reading into a recognized format,
+uniquely; (4) a last-resort combinatorial fallback tries every
+combination of "keep as read" vs. each OCR-confusion alternative across
+every low-confidence character (including ambiguous ones, e.g. trying
+both `O` and `D` for a `0`), keeps only the combinations coherent with a
+recognized format, and looks each of those up against the recurring-plates
+table the same way as step 2 — among combinations that each uniquely
+match a table entry, the fewest-swaps one wins; a tie at that same swap
+count is ambiguous and nothing is corrected. Every outcome is logged
+(`plate-normalization: resolved reading`, info level) with the full input
+read and result for later investigation.
+
+Two independent env-var switches gate it, both enabled by default:
+`PLATE_NORMALIZATION_ENABLED` turns the whole module off completely (a
+pre-reading falls straight back to the 70%-gate-only behavior that
+existed before this module, with no DB query and no log line) —
+the one to use if the module ever needs pulling from a production
+install without a code change. `PLATE_CONFUSION_TABLE_FALLBACK_ENABLED`
+only turns off step 4 above, the most speculative stage, while leaving
+steps 1–3 running.
+
+A correction (any of steps 2–4) also writes its own `plate_normalization`
+`raw_events` row (new `RAW_EVENT_SOURCES` entry; no migration needed, it's
+a plain `text` column) — `direction`, `readPlate` (what the camera read),
+`correctedPlate`, and `correctionMethod`
+(`recurring_table`/`ocr_format_fallback`/`confusion_table_fallback`).
+Never linked to a ticket (there isn't one yet at that point in the
+handler), so it's excluded from `GET /api/admin/unresolved-events`
+unconditionally (`listUnresolvedEvents`) — it's informational, not an
+unresolved reading — but shows up as its own item in the Admin UI's
+timeline (`GET /api/admin/timeline`), with a dedicated badge and a
+`{{readPlate}} → {{correctedPlate}} — {{method}}` detail line.
+
+Built and reviewed interactively over several turns rather than from a
+written `docs/plans/` entry beforehand (a deviation from the usual
+workflow, noted here for the record). **Not validated against any
+confirmed real misread from this install** — unlike the plate-misread
+deduction feature, the OCR confusion-pair list and the fewest-swaps
+tie-break rule come from a general OCR-literature document and reasoning
+in-session, not a confirmed incident like ticket #965. **Not yet deployed
+to any production install.** Verified via the Alpine container
+(`lint`/`typecheck`/`build` clean; `test` 490/490 core-service, no flake
+this run; admin-ui `typecheck`/`build` clean, 57/57 passing).
+
 `npm run lint`, `npm run typecheck`, `npm run test`, and `npm run build` all
 passed from the repo root as of the last phases merged; re-verify rather
 than trusting this note once new work lands.

@@ -419,6 +419,23 @@ function buildInitialStore(): FixtureStore {
       receivedAt: hoursAgo(0.1),
       linkedTicketId: null,
     },
+    // Its own timeline item when domain/plate-normalization.ts corrects a
+    // reading — never linked to a ticket (there isn't one yet when it's
+    // written).
+    {
+      id: nextRawEventId++,
+      source: 'plate_normalization',
+      rawPayload: {
+        direction: 'entrance',
+        cameraId: 'cam-entrance-1',
+        plate: 'JBA7C65',
+        readPlate: 'JB37C65',
+        correctedPlate: 'JBA7C65',
+        correctionMethod: 'recurring_table',
+      },
+      receivedAt: hoursAgo(0.4),
+      linkedTicketId: null,
+    },
   ];
 
   const status: HardwareStatus = {

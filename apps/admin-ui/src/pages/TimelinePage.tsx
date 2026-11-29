@@ -8,6 +8,16 @@ import { formatDateTime, fromDateTimeInputValue } from '../lib/datetime';
 
 const PAGE_SIZE = 50;
 
+/** `plate_normalization` raw_events payload shape — see `camera/routes.ts`'s `applyPlateNormalization`. */
+function correctionDetail(payload: unknown): { readPlate: string; correctedPlate: string; method: string } | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const p = payload as Record<string, unknown>;
+  if (typeof p.readPlate !== 'string' || typeof p.correctedPlate !== 'string' || typeof p.correctionMethod !== 'string') {
+    return null;
+  }
+  return { readPlate: p.readPlate, correctedPlate: p.correctedPlate, method: p.correctionMethod };
+}
+
 function EntryBadge({ entry, t }: { entry: TimelineEntry; t: ReturnType<typeof useTranslation>['t'] }) {
   if (entry.kind === 'audit_log') {
     return (
@@ -21,6 +31,14 @@ function EntryBadge({ entry, t }: { entry: TimelineEntry; t: ReturnType<typeof u
     return (
       <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
         {t(`timeline.discarded.${entry.discarded}`, { defaultValue: entry.discarded })}
+      </span>
+    );
+  }
+
+  if (entry.source === 'plate_normalization') {
+    return (
+      <span className="rounded-full bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-800">
+        {t('unresolvedEvents.sources.plate_normalization')}
       </span>
     );
   }
@@ -138,6 +156,23 @@ export function TimelinePage() {
                 {entry.kind === 'audit_log' && (
                   <div className="mt-1 text-xs text-slate-500">{t('auditLog.by', { actor: entry.actor })}</div>
                 )}
+                {entry.source === 'plate_normalization' &&
+                  (() => {
+                    const correction = correctionDetail(entry.payload);
+                    if (!correction) return null;
+                    return (
+                      <div className="mt-1 text-xs text-slate-500">
+                        <span className="font-mono">
+                          {t('timeline.correction.plates', {
+                            readPlate: correction.readPlate,
+                            correctedPlate: correction.correctedPlate,
+                          })}
+                        </span>
+                        {' — '}
+                        {t(`timeline.correction.method.${correction.method}`, { defaultValue: correction.method })}
+                      </div>
+                    );
+                  })()}
                 {entry.payload !== null && entry.payload !== undefined && (
                   <pre className="mt-2 overflow-x-auto rounded bg-slate-50 p-2 text-xs text-slate-600">
                     {JSON.stringify(entry.payload, null, 2)}

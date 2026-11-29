@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gte, inArray, isNotNull, isNull, like, lte, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, isNotNull, isNull, like, lte, ne, or, sql } from 'drizzle-orm';
 import {
   tickets,
   ticketAuditLog,
@@ -394,7 +394,12 @@ export function createTicketRepository(db: Db, events: TicketEvents = createTick
       const page = query.page ?? 1;
       const pageSize = query.pageSize ?? DEFAULT_PAGE_SIZE;
 
-      const conditions = [isNull(rawEvents.linkedTicketId)];
+      // plate_normalization rows are informational (a correction already
+      // applied before any ticket existed) — never "unresolved" in the
+      // sense this list means, and never linked to a ticket by design, so
+      // excluded here unconditionally rather than just by the default
+      // query. Shows up in the unified timeline instead.
+      const conditions = [isNull(rawEvents.linkedTicketId), ne(rawEvents.source, 'plate_normalization')];
       if (query.source) {
         conditions.push(eq(rawEvents.source, query.source));
       }

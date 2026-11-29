@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../app.js';
 import { createDb, type Db } from '../db/client.js';
+import { plates } from '../db/schema.js';
 import { createTicketRepository, type TicketRepository } from '../tickets/repository.js';
 import { createTruckRepository, type TruckRepository } from '../trucks/repository.js';
 import type { ScaleClient, ScaleReadContext, ScaleReadResult } from '../scale/types.js';
@@ -130,6 +131,17 @@ function cameraRawEvents(): { source: string; payload: Record<string, unknown> }
       .prepare("select source, raw_payload from raw_events where source like 'camera_%' order by id")
       .all() as { source: string; raw_payload: string }[]
   ).map((row) => ({ source: row.source, payload: JSON.parse(row.raw_payload) as Record<string, unknown> }));
+}
+
+function plateNormalizationRawEvents(): { payload: Record<string, unknown>; linkedTicketId: number | null }[] {
+  return (
+    sqlite
+      .prepare("select raw_payload, linked_ticket_id from raw_events where source = 'plate_normalization' order by id")
+      .all() as { raw_payload: string; linked_ticket_id: number | null }[]
+  ).map((row) => ({
+    payload: JSON.parse(row.raw_payload) as Record<string, unknown>,
+    linkedTicketId: row.linked_ticket_id,
+  }));
 }
 
 /**
@@ -1111,5 +1123,83 @@ describe('internal trucks (pre-registered tare)', () => {
       expect(printCalls).toBe(1);
       expect(ticket?.printedAt).not.toBeNull();
     });
+  });
+});
+
+function seedRecurringPlate(plateNumber: string): void {
+  const now = new Date();
+  db.insert(plates).values({ plateNumber, createdAt: now, updatedAt: now }).run();
+}
+
+// domain/plate-normalization.ts wired in right after normalizeCameraPayload,
+// before any debounce check or the scale read — see the bidirectional
+// deduction/table-fallback design in that module's own tests.
+describe('plate-normalization wired into the camera flow', () => {
+  it('opens the ticket with the recurring-plates-table-corrected plate, even though the raw reading is below the 70% reliability threshold', async () => {
+    seedRecurringPlate('JBA7C65');
+    nextScaleReading = { weightKg: 20000, weightCaptureFailed: false };
+
+    // Overall confidence (50%) is well below MIN_CONFIDENCE_LEVEL (70%) —
+    // under the old rule alone this would be 'plate_unreadable'. The
+    // per-character confidence at idx2 (90, <= 95) is what lets the
+    // fallback rescue it against the recurring-plates table.
+    const response = await postEntrance({
+      plate: 'JB37C65',
+      confidence: 50,
+      charBelieve: '99,99,90,99,99,99,99',
+    });
+
+    expect(response.json().kind).toBe('ticket_opened');
+    const ticket = repo.findById(response.json().ticketId);
+    expect(ticket?.plate).toBe('JBA7C65');
+
+    // The camera's own raw event still records exactly what the camera
+    // read (readPlate), not the corrected plate — only the business-logic
+    // plate (rawPlate, and the ticket itself) reflects the correction.
+    const event = cameraRawEvents()[0];
+    expect(event?.payload).toMatchObject({ rawPlate: 'JBA7C65', readPlate: 'JB37C65', confidenceLevel: 50 });
+
+    // A separate plate_normalization raw event records the correction
+    // itself — its own item for the Admin UI timeline, never linked to a
+    // ticket (there wasn't one yet when it was written).
+    const normalizationEvents = plateNormalizationRawEvents();
+    expect(normalizationEvents).toHaveLength(1);
+    expect(normalizationEvents[0]?.linkedTicketId).toBeNull();
+    expect(normalizationEvents[0]?.payload).toMatchObject({
+      direction: 'entrance',
+      readPlate: 'JB37C65',
+      correctedPlate: 'JBA7C65',
+      correctionMethod: 'recurring_table',
+    });
+  });
+
+  it('leaves an entrance unreadable when the reading cannot be corrected, exactly like before the module was wired in', async () => {
+    // No recurring plate seeded, and the plate matches no recognized
+    // format — the fallback chain finds nothing, so the original 70%
+    // reliability gate still applies.
+    const response = await postEntrance({
+      plate: 'JB37C65',
+      confidence: 50,
+      charBelieve: '99,99,90,99,99,99,99',
+    });
+
+    expect(response.json()).toEqual({ kind: 'plate_unreadable' });
+    expect(repo.listTickets({}).items).toEqual([]);
+    expect(plateNormalizationRawEvents()).toEqual([]);
+  });
+
+  it('does not touch a plate that already matches a recognized format, even below the reliability threshold', async () => {
+    seedRecurringPlate('JBA7C65');
+
+    // GGG8319 already matches the Brazil-old format, so normalization
+    // returns it unchanged — the 70% gate still discards it exactly as
+    // before, unaffected by the seeded recurring plate above.
+    const response = await postEntrance({
+      plate: 'GGG8319',
+      confidence: 62,
+      charBelieve: '41,98,97,99,99,99,99',
+    });
+
+    expect(response.json()).toEqual({ kind: 'plate_unreadable' });
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseOptionalUrl, parsePositiveInt, parseRequiredSecret } from './env.js';
+import { parseBoolean, parseOptionalUrl, parsePositiveInt, parseRequiredSecret } from './env.js';
 
 describe('parsePositiveInt', () => {
   it('returns the fallback when the value is undefined', () => {
@@ -25,6 +25,24 @@ describe('parsePositiveInt', () => {
 
   it('throws on a non-integer value', () => {
     expect(() => parsePositiveInt('X', '1.5', 42)).toThrow(/X/);
+  });
+});
+
+describe('parseBoolean', () => {
+  it('returns the fallback when the value is undefined', () => {
+    expect(parseBoolean('X', undefined, true)).toBe(true);
+    expect(parseBoolean('X', undefined, false)).toBe(false);
+  });
+
+  it('parses "true" and "false"', () => {
+    expect(parseBoolean('X', 'true', false)).toBe(true);
+    expect(parseBoolean('X', 'false', true)).toBe(false);
+  });
+
+  it('throws on any other value', () => {
+    expect(() => parseBoolean('X', 'yes', true)).toThrow(/X/);
+    expect(() => parseBoolean('X', '1', true)).toThrow(/X/);
+    expect(() => parseBoolean('X', '', true)).toThrow(/X/);
   });
 });
 

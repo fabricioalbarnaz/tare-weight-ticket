@@ -620,6 +620,63 @@ describe('SessionService — exit', () => {
       });
     });
 
+    it('corrects the ticket\'s own plate when the entrance (not the exit) turns out to be the misread side (2026-11-24 bidirectional deduction, shape of the real ticket #965 incident)', () => {
+      // RL13H28 is not a valid plate format (digit where Mercosul needs a
+      // letter); RLI3H28 is. Confidence alone would favor the entrance's
+      // own reading here (99% vs. the exit's 10% at the differing
+      // character), but plate-format validity overrides confidence, so
+      // the exit reading is trusted and the ticket's stored plate gets
+      // corrected to it.
+      const entrance = service.handleEntranceReading({
+        rawPlate: 'RL13H28',
+        cameraId: 'cam-entrance-1',
+        timestamp: new Date('2026-01-01T08:00:00Z'),
+        readQuality: {
+          readPlate: 'RL13H28',
+          confidenceLevel: 90,
+          plateCharBelieve: [99, 98, 99, 98, 90, 90, 77],
+        },
+        weighingFinishedAt: new Date('2026-01-01T08:00:00Z'),
+        weightKg: 68120,
+        weightCaptureFailed: false,
+      });
+      if (entrance.kind !== 'ticket_opened') throw new Error('unreachable');
+      expect(entrance.ticket.plate).toBe('RL13H28');
+
+      const exit = service.handleExitReading({
+        rawPlate: 'RLI3H28',
+        cameraId: 'cam-exit-1',
+        timestamp: new Date('2026-01-01T09:00:00Z'),
+        readQuality: {
+          readPlate: 'RLI3H28',
+          confidenceLevel: 99,
+          plateCharBelieve: [99, 99, 10, 99, 99, 99, 97],
+        },
+        weighingFinishedAt: new Date('2026-01-01T09:00:00Z'),
+        weightKg: 22640,
+        weightCaptureFailed: false,
+      });
+
+      expect(exit.kind).toBe('ticket_closed_by_deduction');
+      if (exit.kind !== 'ticket_closed_by_deduction') throw new Error('unreachable');
+      expect(exit.ticket.id).toBe(entrance.ticket.id);
+      expect(exit.ticket.plate).toBe('RLI3H28');
+      expect(exit.ticket.status).toBe('CLOSED');
+      expect(auditActionsFor(exit.ticket.id)).toEqual(['entry_captured', 'closed_by_plate_deduction']);
+
+      const payloads = auditLogPayloadsFor(exit.ticket.id);
+      const deductionPayload = payloads.find((entry) => entry.action === 'closed_by_plate_deduction')?.payload;
+      expect(deductionPayload).toMatchObject({
+        misreadPlate: 'RLI3H28',
+        diffIndex: 2,
+        matchedBy: 'format',
+        entryCharConfidence: 99,
+        exitCharConfidence: 10,
+        correctedFromPlate: 'RL13H28',
+        correctedToPlate: 'RLI3H28',
+      });
+    });
+
     it('falls through to ANOMALY when the OPEN ticket is outside the deduction window', () => {
       const entrance = service.handleEntranceReading({
         rawPlate: 'PDC0002',

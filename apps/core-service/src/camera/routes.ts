@@ -1,14 +1,19 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { Db } from '../db/client.js';
 import type { ScaleClient, ScaleReadResult } from '../scale/types.js';
 import type { DriverSignalAdapter } from '../driver-signal/types.js';
 import type { PrintService } from '../printing/print-service.js';
 import type { EntranceResult, ExitResult, SessionService } from '../tickets/session-service.js';
 import type { RawEventSource } from '../db/schema.js';
+import { normalizePlateReading, type NormalizedPlateResult } from '../domain/plate-normalization.js';
+import type { PlateNormalizationConfig } from '../domain/plate-normalization-config.js';
 import { parseAnprXml, type AnprXmlEvent } from './anpr-xml.js';
 import { normalizeCameraPayload, type NormalizedCameraEvent } from './normalize.js';
 import type { WeighingEvents } from './weighing-events.js';
 
 export interface CameraRoutesOptions {
+  db: Db;
+  plateNormalizationConfig: PlateNormalizationConfig;
   sessionService: SessionService;
   scaleClient: ScaleClient;
   driverSignalAdapter: DriverSignalAdapter;
@@ -111,6 +116,66 @@ async function readAnprEvent(
     ignoreUnusablePush(request, reply, direction, (err as Error).message, fieldNames, xml);
     return null;
   }
+}
+
+/** How `PlateNormalizationLogger`-less callers (here, and the Admin UI timeline) label which fallback resolved a correction. */
+type PlateCorrectionMethod = 'recurring_table' | 'ocr_format_fallback' | 'confusion_table_fallback';
+
+function plateCorrectionMethod(result: NormalizedPlateResult): PlateCorrectionMethod | null {
+  if (result.correctedFromRecurringPlates) return 'recurring_table';
+  if (result.correctedByOcrConfusion) return 'ocr_format_fallback';
+  if (result.correctedByConfusionTableFallback) return 'confusion_table_fallback';
+  return null;
+}
+
+/**
+ * Runs the plate-normalization module (`domain/plate-normalization.ts`) on
+ * the camera's own reading — right after `normalizeCameraPayload`, before
+ * any debounce/preemption check or the scale capture — so a corrected
+ * plate drives the entire rest of the flow (debounce, scale preemption
+ * keying, ticket matching) exactly like a plate the camera read cleanly.
+ * Runs on `event.readQuality.readPlate` (the pre-reliability-filter read),
+ * not `event.rawPlate`, so a reading the 70%-confidence gate would
+ * otherwise discard as unreadable still gets a chance to be rescued — if
+ * normalization can't fix it, it falls through to that same discard,
+ * unchanged. `event.readQuality` itself (what's logged to the
+ * entrance/exit raw_events row) is never touched here — it always keeps
+ * the plate exactly as the camera read it, for audit/investigation. When
+ * a correction does happen, it's also recorded as its own
+ * `plate_normalization` raw_events row (never linked to a ticket — there
+ * isn't one yet at this point) so it shows up as its own item in the
+ * Admin UI's timeline, distinct from the entrance/exit reading itself.
+ */
+function applyPlateNormalization(
+  options: CameraRoutesOptions,
+  request: FastifyRequest,
+  direction: 'entrance' | 'exit',
+  event: NormalizedCameraEvent,
+): NormalizedCameraEvent {
+  const result = normalizePlateReading(
+    options.db,
+    {
+      plate: event.readQuality.readPlate,
+      confidenceLevel: event.readQuality.confidenceLevel,
+      charConfidence: event.readQuality.plateCharBelieve,
+    },
+    options.plateNormalizationConfig,
+    request.log,
+  );
+
+  const method = plateCorrectionMethod(result);
+  if (method === null) return event;
+
+  options.recordRawEvent('plate_normalization', {
+    direction,
+    cameraId: event.cameraId,
+    plate: result.plate,
+    readPlate: event.readQuality.readPlate,
+    correctedPlate: result.plate,
+    correctionMethod: method,
+  });
+
+  return { ...event, rawPlate: result.plate };
 }
 
 /**
@@ -300,7 +365,7 @@ export function registerCameraRoutes(app: FastifyInstance, options: CameraRoutes
     const anprEvent = await readAnprEvent(request, reply, 'entrance');
     if (anprEvent === null) return;
 
-    const event = normalizeCameraPayload(anprEvent);
+    const event = applyPlateNormalization(options, request, 'entrance', normalizeCameraPayload(anprEvent));
     if (checkPostReleaseDebounce(options, request, reply, 'entrance', event, triggeredAt)) return;
     if (checkDuplicatePlateRead(options, request, reply, 'entrance', event, triggeredAt)) return;
 
@@ -391,7 +456,7 @@ export function registerCameraRoutes(app: FastifyInstance, options: CameraRoutes
     const anprEvent = await readAnprEvent(request, reply, 'exit');
     if (anprEvent === null) return;
 
-    const event = normalizeCameraPayload(anprEvent);
+    const event = applyPlateNormalization(options, request, 'exit', normalizeCameraPayload(anprEvent));
     if (checkPostReleaseDebounce(options, request, reply, 'exit', event, triggeredAt)) return;
     if (checkDuplicatePlateRead(options, request, reply, 'exit', event, triggeredAt)) return;
     if (checkNoResolvableExitCandidate(options, request, reply, event, triggeredAt)) return;
