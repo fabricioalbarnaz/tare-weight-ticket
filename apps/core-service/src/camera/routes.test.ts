@@ -9,6 +9,7 @@ import { createDb, type Db } from '../db/client.js';
 import { plates } from '../db/schema.js';
 import { createTicketRepository, type TicketRepository } from '../tickets/repository.js';
 import { createTruckRepository, type TruckRepository } from '../trucks/repository.js';
+import { createSystemConfigRepository, type SystemConfigRepository } from '../system-config/repository.js';
 import type { ScaleClient, ScaleReadContext, ScaleReadResult } from '../scale/types.js';
 import { createTcpScaleClient } from '../scale/tcp-client.js';
 import { createPlaceholderFrameParser } from '../scale/placeholder-frame-parser.js';
@@ -21,6 +22,7 @@ let sqlite: ReturnType<typeof createDb>['sqlite'];
 let db: Db;
 let repo: TicketRepository;
 let truckRepo: TruckRepository;
+let systemConfigRepo: SystemConfigRepository;
 let app: FastifyInstance;
 let nextScaleReading: ScaleReadResult;
 /** Artificial delay before readStableWeight resolves — see the weighing-finished-timestamp tests below. */
@@ -78,6 +80,12 @@ beforeEach(() => {
   sqlite = created.sqlite;
   repo = createTicketRepository(db);
   truckRepo = createTruckRepository(db);
+  systemConfigRepo = createSystemConfigRepository(db);
+  // The real default is disabled (see system-config/repository.ts) — enabled
+  // here so the many existing signal assertions below keep testing what they
+  // already test. Tests for the disabled case set this back to false
+  // explicitly.
+  systemConfigRepo.updateSirenConfig({ sirenInEnabled: true, sirenOutEnabled: true });
   nextScaleReading = { weightKg: 20000, weightCaptureFailed: false };
   scaleReadDelayMs = 0;
   driverSignalCalls = [];
@@ -293,6 +301,21 @@ describe('POST /webhooks/camera/entrance', () => {
     // failure — the ticket is still opened above — but it's suspicious
     // enough to hold the driver for manual review instead of signaling.
     // See docs/plans/2026-12-01-siren-zero-weight-suppression-plan.md.
+    expect(driverSignalCalls).toEqual([]);
+  });
+
+  it('opens a ticket normally but withholds the driver signal when siren_in_enabled is false', async () => {
+    systemConfigRepo.updateSirenConfig({ sirenInEnabled: false });
+    nextScaleReading = { weightKg: 20000, weightCaptureFailed: false };
+
+    const response = await postEntrance({ plate: 'NOSIREN' });
+
+    expect(response.json().kind).toBe('ticket_opened');
+    const ticket = repo.findOpenByPlate('NOSIREN');
+    expect(ticket?.status).toBe('OPEN');
+    // Short-circuits ahead of every other signal condition — disabled by
+    // config means never signaled, regardless of how clean the reading
+    // was. See docs/plans/2026-12-01-siren-enable-config-plan.md.
     expect(driverSignalCalls).toEqual([]);
   });
 
@@ -566,6 +589,22 @@ describe('POST /webhooks/camera/exit', () => {
     // See the matching comment in the entrance describe block — the
     // entrance signal above still fired normally, only the exit one is
     // withheld.
+    expect(driverSignalCalls).toEqual(['in']);
+  });
+
+  it('closes a ticket normally but withholds the driver signal when siren_out_enabled is false', async () => {
+    nextScaleReading = { weightKg: 15000, weightCaptureFailed: false };
+    await postEntrance({ plate: 'NOSIREN2' });
+
+    systemConfigRepo.updateSirenConfig({ sirenOutEnabled: false });
+    nextScaleReading = { weightKg: 8000, weightCaptureFailed: false };
+    const exit = await postExit({ plate: 'NOSIREN2' });
+
+    expect(exit.json().kind).toBe('ticket_closed');
+    const ticket = repo.findById(exit.json().ticketId);
+    expect(ticket?.status).toBe('CLOSED');
+    // Entrance signal above still fired normally (sirenInEnabled stays
+    // true from the beforeEach default) — only the exit one is withheld.
     expect(driverSignalCalls).toEqual(['in']);
   });
 

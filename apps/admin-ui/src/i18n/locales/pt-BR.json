@@ -24,6 +24,7 @@
     "hardwareStatus": "Status do Equipamento",
     "logout": "Sair",
     "users": "Usuários",
+    "config": "Configuração",
     "changePassword": "Alterar minha senha"
   },
   "login": {
@@ -417,6 +418,13 @@
       "cannot_deactivate_self": "Você não pode inativar o seu próprio usuário.",
       "last_active_admin": "É preciso manter pelo menos um administrador ativo."
     }
+  },
+  "config": {
+    "title": "Configuração",
+    "description": "Liga/desliga a sirene (sinal ao motorista) na entrada e na saída. Desligada, a sirene nunca é acionada naquela direção, mesmo com uma leitura normal.",
+    "loadError": "Não foi possível carregar a configuração.",
+    "sirenInEnabled": "Sirene de entrada ativada",
+    "sirenOutEnabled": "Sirene de saída ativada"
   },
   "userDetail": {
     "notFound": "Usuário não encontrado.",

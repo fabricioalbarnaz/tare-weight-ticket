@@ -7,6 +7,7 @@ import type { EntranceResult, ExitResult, SessionService } from '../tickets/sess
 import type { RawEventSource } from '../db/schema.js';
 import { normalizePlateReading, type NormalizedPlateResult } from '../domain/plate-normalization.js';
 import type { PlateNormalizationConfig } from '../domain/plate-normalization-config.js';
+import type { SystemConfigRepository } from '../system-config/repository.js';
 import { parseAnprXml, type AnprXmlEvent } from './anpr-xml.js';
 import { normalizeCameraPayload, type NormalizedCameraEvent } from './normalize.js';
 import type { WeighingEvents } from './weighing-events.js';
@@ -17,6 +18,7 @@ export interface CameraRoutesOptions {
   sessionService: SessionService;
   scaleClient: ScaleClient;
   driverSignalAdapter: DriverSignalAdapter;
+  systemConfigRepository: SystemConfigRepository;
   printService: PrintService;
   /**
    * `exitAt` of the most recently closed ticket (any plate), or null if
@@ -426,7 +428,13 @@ export function registerCameraRoutes(app: FastifyInstance, options: CameraRoutes
     // 2026-11-03): with no plate, a captured weight can never be attributed
     // to a truck afterward, which blocks payment downstream — see
     // docs/plans/2026-11-03-withhold-signal-on-unreadable-plate-plan.md.
-    if (result.kind === 'plate_unreadable') {
+    if (!options.systemConfigRepository.getSirenConfig().sirenInEnabled) {
+      // Short-circuits ahead of every other condition below — disabled by
+      // config means the signal never fires, period, regardless of how
+      // clean the reading was. See
+      // docs/plans/2026-12-01-siren-enable-config-plan.md.
+      request.log.warn({}, 'camera: entrance driver signal disabled by config, withholding signal');
+    } else if (result.kind === 'plate_unreadable') {
       request.log.warn({}, 'camera: entrance plate unreadable, withholding driver signal — truck held pending manual intervention');
     } else if (weightCaptureFailed) {
       request.log.warn(
@@ -509,7 +517,10 @@ export function registerCameraRoutes(app: FastifyInstance, options: CameraRoutes
 
     // See the matching comment in the entrance handler — signaled only
     // after handleExitReading above has returned successfully.
-    if (result.kind === 'plate_unreadable') {
+    if (!options.systemConfigRepository.getSirenConfig().sirenOutEnabled) {
+      // See the matching comment in the entrance handler.
+      request.log.warn({}, 'camera: exit driver signal disabled by config, withholding signal');
+    } else if (result.kind === 'plate_unreadable') {
       request.log.warn({}, 'camera: exit plate unreadable, withholding driver signal — truck held pending manual intervention');
     } else if (weightCaptureFailed) {
       request.log.warn(

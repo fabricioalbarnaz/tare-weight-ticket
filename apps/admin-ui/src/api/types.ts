@@ -172,6 +172,17 @@ export interface HardwareStatus {
 }
 
 /**
+ * Siren (driver-signal) on/off switches — docs/plans/2026-12-01-siren-enable-config-plan.md.
+ * Defaults to both `false` server-side when never set.
+ */
+export interface SirenConfig {
+  sirenInEnabled: boolean;
+  sirenOutEnabled: boolean;
+}
+
+export type UpdateSirenConfigPayload = Partial<SirenConfig>;
+
+/**
  * Admin UI users (docs/plans/2026-11-09-user-management-plan.md). An
  * `operator` can only use the Operação screen; everything else is
  * `admin`-only, enforced server-side too.

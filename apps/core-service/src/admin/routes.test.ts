@@ -563,6 +563,47 @@ describe('GET /api/admin/status', () => {
   });
 });
 
+describe('GET/PATCH /api/admin/config', () => {
+  it('defaults both siren flags to false, then lets an admin update one without touching the other', async () => {
+    const cookie = await loginCookie();
+
+    const initial = await app.inject({ method: 'GET', url: '/api/admin/config', headers: { cookie } });
+    expect(initial.statusCode).toBe(200);
+    expect(initial.json()).toEqual({ sirenInEnabled: false, sirenOutEnabled: false });
+
+    const patched = await app.inject({
+      method: 'PATCH',
+      url: '/api/admin/config',
+      headers: { cookie },
+      payload: { sirenInEnabled: true },
+    });
+    expect(patched.statusCode).toBe(200);
+    expect(patched.json()).toEqual({ sirenInEnabled: true, sirenOutEnabled: false });
+
+    const after = await app.inject({ method: 'GET', url: '/api/admin/config', headers: { cookie } });
+    expect(after.json()).toEqual({ sirenInEnabled: true, sirenOutEnabled: false });
+  });
+
+  it('ignores an unknown field instead of storing it (Fastify/AJV strips it by default)', async () => {
+    const cookie = await loginCookie();
+
+    const response = await app.inject({
+      method: 'PATCH',
+      url: '/api/admin/config',
+      headers: { cookie },
+      payload: { sirenInEnabled: true, unknownField: 1 },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ sirenInEnabled: true, sirenOutEnabled: false });
+  });
+
+  it('requires authentication', async () => {
+    const response = await app.inject({ method: 'GET', url: '/api/admin/config' });
+    expect(response.statusCode).toBe(401);
+  });
+});
+
 describe('Internal trucks / conjuntos', () => {
   async function createTruck(cookie: string, plate: string, label?: string): Promise<number> {
     const response = await app.inject({
@@ -945,6 +986,7 @@ describe('profiles and session revalidation', () => {
       '/api/admin/unresolved-events',
       '/api/admin/timeline',
       '/api/admin/users',
+      '/api/admin/config',
     ]) {
       const response = await app.inject({ method: 'GET', url, headers: { cookie } });
       expect(response.statusCode, url).toBe(403);

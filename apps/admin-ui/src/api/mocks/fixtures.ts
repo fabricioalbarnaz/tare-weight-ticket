@@ -3,6 +3,7 @@ import type {
   Conjunto,
   HardwareStatus,
   RawEvent,
+  SirenConfig,
   Ticket,
   Truck,
   TruckAuditLogEntry,
@@ -92,6 +93,8 @@ export interface FixtureStore {
   auditLog: AuditLogEntry[];
   rawEvents: RawEvent[];
   status: HardwareStatus;
+  /** Mirrors the real backend's default (both `false` until an admin sets them). */
+  config: SirenConfig;
   users: MockUser[];
   /** Id of the logged-in user, re-read from `users` on every request like the real backend does. */
   sessionUserId: number | null;
@@ -552,6 +555,7 @@ function buildInitialStore(): FixtureStore {
     auditLog,
     rawEvents,
     status,
+    config: { sirenInEnabled: false, sirenOutEnabled: false },
     users,
     sessionUserId: null,
     trucks,

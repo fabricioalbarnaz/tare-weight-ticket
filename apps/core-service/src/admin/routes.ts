@@ -6,6 +6,7 @@ import type { DriverSignalAdapter } from '../driver-signal/types.js';
 import type { PrintClient } from '../printing/print-client.js';
 import type { PrintService } from '../printing/print-service.js';
 import type { ScaleClient } from '../scale/types.js';
+import type { SystemConfigRepository } from '../system-config/repository.js';
 import type { TicketRepository } from '../tickets/repository.js';
 import type { TicketEvents } from '../tickets/ticket-events.js';
 import type { WeighingEvents } from '../camera/weighing-events.js';
@@ -32,6 +33,7 @@ import {
   ticketIdParamsSchema,
   truckConjuntoIdParamsSchema,
   truckIdParamsSchema,
+  updateSirenConfigBodySchema,
   updateUserBodySchema,
   userIdParamsSchema,
   type AssignConjuntoBody,
@@ -52,6 +54,7 @@ import {
   type TicketIdParams,
   type TruckConjuntoIdParams,
   type TruckIdParams,
+  type UpdateSirenConfigBody,
   type UpdateUserBody,
   type UserIdParams,
 } from './schemas.js';
@@ -72,6 +75,7 @@ export interface AdminRoutesOptions {
   repo: TicketRepository;
   truckRepo: TruckRepository;
   userRepo: UserRepository;
+  systemConfigRepo: SystemConfigRepository;
   printService: PrintService;
   scaleClient: ScaleClient;
   driverSignalAdapter: DriverSignalAdapter;
@@ -727,6 +731,20 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRoutesOp
         });
         reply.send(status);
       });
+
+      // --- System config (docs/plans/2026-12-01-siren-enable-config-plan.md) ---
+
+      instance.get('/config', { preHandler: requireAdmin }, async (_request, reply) => {
+        reply.send(options.systemConfigRepo.getSirenConfig());
+      });
+
+      instance.patch<{ Body: UpdateSirenConfigBody }>(
+        '/config',
+        { schema: { body: updateSirenConfigBodySchema }, preHandler: requireAdmin },
+        async (request, reply) => {
+          reply.send(options.systemConfigRepo.updateSirenConfig(request.body));
+        },
+      );
 
       // --- Users (docs/plans/2026-11-09-user-management-plan.md) ---
       // Users are deactivated, never deleted, and `username` never changes

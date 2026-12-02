@@ -14,6 +14,7 @@ const NAV_LINKS = [
   { to: '/internal-trucks', labelKey: 'nav.internalTrucks', adminOnly: true },
   { to: '/status', labelKey: 'nav.hardwareStatus', adminOnly: true },
   { to: '/users', labelKey: 'nav.users', adminOnly: true },
+  { to: '/config', labelKey: 'nav.config', adminOnly: true },
 ] as const;
 
 function linkClass(isActive: boolean) {

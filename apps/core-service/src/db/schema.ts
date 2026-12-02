@@ -167,3 +167,18 @@ export const plates = sqliteTable('plates', {
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
   updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
 });
+
+/**
+ * Generic key-value runtime config, editable from the Admin UI (unlike the
+ * rest of this system's config, which is env vars fixed at container
+ * start) — see master plan §11 "Siren on/off config" and
+ * docs/plans/2026-12-01-siren-enable-config-plan.md. A missing row for a
+ * given key means that config is at its documented default; a value is
+ * stored as text (`'true'`/`'false'` for the boolean configs that exist
+ * today) and parsed by whoever reads it.
+ */
+export const systemConfig = sqliteTable('system_config', {
+  key: text('key').primaryKey(),
+  value: text('value').notNull(),
+  updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
+});

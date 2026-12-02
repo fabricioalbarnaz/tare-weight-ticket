@@ -16,6 +16,7 @@ import type {
   RawEvent,
   ReprintPayload,
   ResetPasswordPayload,
+  SirenConfig,
   Ticket,
   TicketDetail,
   TicketListQuery,
@@ -23,6 +24,7 @@ import type {
   TimelineQuery,
   Truck,
   TruckDetail,
+  UpdateSirenConfigPayload,
   UpdateUserPayload,
   User,
 } from './types';
@@ -181,5 +183,13 @@ export const api = {
 
   setUserActive(id: number, active: boolean): Promise<{ user: User }> {
     return request(`/users/${id}/${active ? 'activate' : 'deactivate'}`, { method: 'POST' });
+  },
+
+  getSystemConfig(): Promise<SirenConfig> {
+    return request('/config');
+  },
+
+  updateSystemConfig(payload: UpdateSirenConfigPayload): Promise<SirenConfig> {
+    return request('/config', { method: 'PATCH', body: JSON.stringify(payload) });
   },
 };

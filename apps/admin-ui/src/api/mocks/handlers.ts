@@ -17,6 +17,7 @@ import type {
   Ticket,
   TimelineEntry,
   TruckConjunto,
+  UpdateSirenConfigPayload,
   UpdateUserPayload,
   User,
 } from '../types';
@@ -434,6 +435,20 @@ export const handlers = [
   http.get(`${BASE}/status`, () => {
     if (!requireAuth()) return unauthorized();
     return HttpResponse.json(store.status);
+  }),
+
+  http.get(`${BASE}/config`, () => {
+    const denied = adminGuard();
+    if (denied) return denied;
+    return HttpResponse.json(store.config);
+  }),
+
+  http.patch(`${BASE}/config`, async ({ request }) => {
+    const denied = adminGuard();
+    if (denied) return denied;
+    const body = (await request.json()) as UpdateSirenConfigPayload;
+    store.config = { ...store.config, ...body };
+    return HttpResponse.json(store.config);
   }),
 
   http.get(`${BASE}/trucks`, () => {

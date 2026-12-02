@@ -3,6 +3,7 @@ import { RequireAdmin } from './auth/RequireAdmin';
 import { CHANGE_PASSWORD_REQUIRED_PATH, RequireAuth } from './auth/RequireAuth';
 import { AppShell } from './components/layout/AppShell';
 import { ChangePasswordPage } from './pages/ChangePasswordPage';
+import { ConfigPage } from './pages/ConfigPage';
 import { CreateTicketPage } from './pages/CreateTicketPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { HardwareStatusPage } from './pages/HardwareStatusPage';
@@ -40,6 +41,7 @@ export function AppRoutes() {
             <Route path="/internal-trucks/:id" element={<TruckDetailPage />} />
             <Route path="/users" element={<UsersPage />} />
             <Route path="/users/:id" element={<UserDetailPage />} />
+            <Route path="/config" element={<ConfigPage />} />
           </Route>
         </Route>
       </Route>

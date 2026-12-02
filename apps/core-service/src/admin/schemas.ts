@@ -297,6 +297,22 @@ export const changePasswordBodySchema = {
   additionalProperties: false,
 } as const;
 
+// --- System config (docs/plans/2026-12-01-siren-enable-config-plan.md) ---
+
+export interface UpdateSirenConfigBody {
+  sirenInEnabled?: boolean;
+  sirenOutEnabled?: boolean;
+}
+
+export const updateSirenConfigBodySchema = {
+  type: 'object',
+  properties: {
+    sirenInEnabled: { type: 'boolean' },
+    sirenOutEnabled: { type: 'boolean' },
+  },
+  additionalProperties: false,
+} as const;
+
 export interface UserIdParams {
   id: string;
 }
