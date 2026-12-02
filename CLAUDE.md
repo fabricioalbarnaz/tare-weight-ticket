@@ -499,6 +499,23 @@ to any production install.** Verified via the Alpine container
 (`lint`/`typecheck`/`build` clean; `test` 490/490 core-service, no flake
 this run; admin-ui `typecheck`/`build` clean, 57/57 passing).
 
+**Driver signal (siren) withheld on a zero-weight capture (2026-12-01):** a
+stable `weightKg: 0` scale reading — a successful capture, not a
+timeout/error — now withholds the driver signal on both entrance and exit,
+the same way `plate_unreadable` and a failed capture already do. Signal-
+only: the ticket itself is unaffected and still opens/closes normally with
+`weightKg: 0`; only `camera/routes.ts`'s signal gate changed
+(`session-service.ts` is untouched). Zero is suspicious for any truck,
+loaded or empty, and was previously releasing the driver like any other
+valid weight. See `docs/plans/2026-12-01-siren-zero-weight-suppression-plan.md`
+(deleted once this note was added, per the development-workflow rule
+below) for the discussion and the two decisions it settled (signal-only
+scope; exact `=== 0`, not `<= 0`). Verified via the Alpine container
+(`lint`/`typecheck`/`build` clean for `core-service`; `test` 491/492, the
+one failure being the already-documented pre-existing cold-start `/health`
+flake). **Committed to `main` locally, not yet pushed or deployed to any
+production install.**
+
 `npm run lint`, `npm run typecheck`, `npm run test`, and `npm run build` all
 passed from the repo root as of the last phases merged; re-verify rather
 than trusting this note once new work lands.
