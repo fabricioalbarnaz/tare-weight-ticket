@@ -433,6 +433,16 @@ export function registerCameraRoutes(app: FastifyInstance, options: CameraRoutes
         { plate: event.rawPlate, failureReason },
         'camera: entrance weight capture failed, withholding driver signal — truck held pending manual correction',
       );
+    } else if (weightKg === 0) {
+      // A stable zero-weight reading is a successful capture, not a
+      // failure — the ticket is created normally above — but it's
+      // suspicious enough (truck loaded or empty) to hold the driver for
+      // manual review instead of signaling. See
+      // docs/plans/2026-12-01-siren-zero-weight-suppression-plan.md.
+      request.log.warn(
+        { plate: event.rawPlate },
+        'camera: entrance weight captured as zero, withholding driver signal — truck held pending manual intervention',
+      );
     } else {
       await options.driverSignalAdapter.signalDriver('in');
     }
@@ -505,6 +515,12 @@ export function registerCameraRoutes(app: FastifyInstance, options: CameraRoutes
       request.log.warn(
         { plate: event.rawPlate, failureReason },
         'camera: exit weight capture failed, withholding driver signal — truck held pending manual correction',
+      );
+    } else if (weightKg === 0) {
+      // See the matching comment in the entrance handler.
+      request.log.warn(
+        { plate: event.rawPlate },
+        'camera: exit weight captured as zero, withholding driver signal — truck held pending manual intervention',
       );
     } else {
       await options.driverSignalAdapter.signalDriver('out');

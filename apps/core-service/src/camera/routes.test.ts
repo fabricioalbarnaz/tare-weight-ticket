@@ -279,6 +279,23 @@ describe('POST /webhooks/camera/entrance', () => {
     expect(driverSignalCalls).toEqual([]);
   });
 
+  it('opens a ticket with weightKg 0 but withholds the driver signal', async () => {
+    nextScaleReading = { weightKg: 0, weightCaptureFailed: false };
+
+    const response = await postEntrance({ plate: 'ZERO001' });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().kind).toBe('ticket_opened');
+    const ticket = repo.findOpenByPlate('ZERO001');
+    expect(ticket?.entryWeightKg).toBe(0);
+    expect(ticket?.status).toBe('OPEN');
+    // A stable zero-weight reading is a successful capture, not a
+    // failure — the ticket is still opened above — but it's suspicious
+    // enough to hold the driver for manual review instead of signaling.
+    // See docs/plans/2026-12-01-siren-zero-weight-suppression-plan.md.
+    expect(driverSignalCalls).toEqual([]);
+  });
+
   it('creates no ticket and withholds the driver signal when the plate is missing from the payload', async () => {
     const response = await postEntrance({ plate: null });
 
@@ -533,6 +550,23 @@ describe('POST /webhooks/camera/exit', () => {
     expect(ticket?.netWeightKg).toBeNull();
     expect(driverSignalCalls).toEqual(['in']);
     expect(printCalls).toBe(0);
+  });
+
+  it('closes a ticket with weightKg 0 but withholds the driver signal', async () => {
+    nextScaleReading = { weightKg: 15000, weightCaptureFailed: false };
+    await postEntrance({ plate: 'ZEROEXIT' });
+
+    nextScaleReading = { weightKg: 0, weightCaptureFailed: false };
+    const exit = await postExit({ plate: 'ZEROEXIT' });
+
+    expect(exit.json().kind).toBe('ticket_closed');
+    const ticket = repo.findById(exit.json().ticketId);
+    expect(ticket?.status).toBe('CLOSED');
+    expect(ticket?.exitWeightKg).toBe(0);
+    // See the matching comment in the entrance describe block — the
+    // entrance signal above still fired normally, only the exit one is
+    // withheld.
+    expect(driverSignalCalls).toEqual(['in']);
   });
 
   it('creates no ticket and withholds the driver signal when the plate is missing from the payload', async () => {
