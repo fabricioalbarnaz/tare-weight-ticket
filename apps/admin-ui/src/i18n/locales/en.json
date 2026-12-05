@@ -171,7 +171,8 @@
       "method": {
         "recurring_table": "recurring-plates table",
         "ocr_format_fallback": "OCR character confusion (format)",
-        "confusion_table_fallback": "OCR character confusion + table"
+        "confusion_table_fallback": "OCR character confusion + table",
+        "extra_character_removed": "extra character removed (confidence 0)"
       }
     }
   },

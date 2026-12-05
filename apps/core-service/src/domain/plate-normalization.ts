@@ -23,6 +23,7 @@ export interface NormalizedPlateResult {
   correctedFromRecurringPlates: boolean;
   correctedByOcrConfusion: boolean;
   correctedByConfusionTableFallback: boolean;
+  correctedByExtraCharacterRemoval: boolean;
 }
 
 /**
@@ -186,6 +187,7 @@ export function normalizePlateReading(
       correctedFromRecurringPlates: false,
       correctedByOcrConfusion: false,
       correctedByConfusionTableFallback: false,
+      correctedByExtraCharacterRemoval: false,
     };
   }
 
@@ -197,6 +199,34 @@ export function normalizePlateReading(
 }
 
 /**
+ * When a reading comes in exactly one character longer than every
+ * recognized format (8, vs. the longest recognized format's 7) and
+ * exactly one of its characters was read with confidence 0, that's almost
+ * certainly the ANPR engine hallucinating an extra character rather than
+ * misreading a real one (confirmed 2026-12-04: `RLI3H2AA`, with the
+ * trailing second `A` at confidence 0, is the same real plate as
+ * `RLI3H28`). Zero or more than one confidence-0 character isn't a usable
+ * signal here — nothing to drop, or ambiguous which one caused the extra
+ * length — so this returns `null` in both of those cases.
+ */
+function stripZeroConfidenceExtraChar(read: PlateReadForNormalization): PlateReadForNormalization | null {
+  if (read.plate.length !== 8) return null;
+
+  const zeroConfidenceIndexes: number[] = [];
+  for (let i = 0; i < read.charConfidence.length; i++) {
+    if (read.charConfidence[i] === 0) zeroConfidenceIndexes.push(i);
+  }
+  if (zeroConfidenceIndexes.length !== 1) return null;
+
+  const index = zeroConfidenceIndexes[0]!;
+  return {
+    plate: read.plate.slice(0, index) + read.plate.slice(index + 1),
+    confidenceLevel: read.confidenceLevel,
+    charConfidence: [...read.charConfidence.slice(0, index), ...read.charConfidence.slice(index + 1)],
+  };
+}
+
+/**
  * If `read.plate` matches a recognized plate format, it's returned as-is.
  * Otherwise, every plate in the recurring-plates table is checked for a
  * single-character difference from `read.plate` at a position where
@@ -204,18 +234,40 @@ export function normalizePlateReading(
  * entries are 100% confidence by definition. Exactly one such match wins;
  * zero or more than one (ambiguous) falls through to the OCR-confusion
  * fallback above instead.
+ *
+ * Before any of that, `stripZeroConfidenceExtraChar` gets a turn: if it
+ * finds a character to drop, the shortened reading is resolved through
+ * this same pipeline (recursively — the stripped reading is never itself
+ * 8 characters long, so this can't loop), but the result is only accepted
+ * if it's independently confirmed by one of this function's own checks —
+ * a recognized format on its own, the recurring-plates table, or one of
+ * the OCR-confusion fallbacks. If dropping the character doesn't lead
+ * anywhere confirmed, it's discarded and the original, unstripped reading
+ * is resolved normally instead (which, being 8 characters, can't match a
+ * recognized format or any 7-character recurring-plates entry, and comes
+ * back unchanged).
  */
 function resolvePlateReading(
   db: Db,
   read: PlateReadForNormalization,
   config: PlateNormalizationConfig,
 ): NormalizedPlateResult {
+  const stripped = stripZeroConfidenceExtraChar(read);
+  if (stripped !== null) {
+    const strippedResult = resolvePlateReading(db, stripped, config);
+    const strippedResultConfirmed = strippedResult.plate !== stripped.plate || isValidPlateFormat(stripped.plate);
+    if (strippedResultConfirmed) {
+      return { ...strippedResult, correctedByExtraCharacterRemoval: true };
+    }
+  }
+
   if (isValidPlateFormat(read.plate)) {
     return {
       plate: read.plate,
       correctedFromRecurringPlates: false,
       correctedByOcrConfusion: false,
       correctedByConfusionTableFallback: false,
+      correctedByExtraCharacterRemoval: false,
     };
   }
 
@@ -238,6 +290,7 @@ function resolvePlateReading(
       correctedFromRecurringPlates: true,
       correctedByOcrConfusion: false,
       correctedByConfusionTableFallback: false,
+      correctedByExtraCharacterRemoval: false,
     };
   }
 
@@ -248,6 +301,7 @@ function resolvePlateReading(
       correctedFromRecurringPlates: false,
       correctedByOcrConfusion: true,
       correctedByConfusionTableFallback: false,
+      correctedByExtraCharacterRemoval: false,
     };
   }
 
@@ -259,6 +313,7 @@ function resolvePlateReading(
         correctedFromRecurringPlates: false,
         correctedByOcrConfusion: false,
         correctedByConfusionTableFallback: true,
+        correctedByExtraCharacterRemoval: false,
       };
     }
   }
@@ -268,5 +323,6 @@ function resolvePlateReading(
     correctedFromRecurringPlates: false,
     correctedByOcrConfusion: false,
     correctedByConfusionTableFallback: false,
+    correctedByExtraCharacterRemoval: false,
   };
 }

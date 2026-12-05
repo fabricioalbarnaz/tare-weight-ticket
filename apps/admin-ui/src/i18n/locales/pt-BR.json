@@ -171,7 +171,8 @@
       "method": {
         "recurring_table": "tabela de placas recorrentes",
         "ocr_format_fallback": "confusão de caractere OCR (formato)",
-        "confusion_table_fallback": "confusão de caractere OCR + tabela"
+        "confusion_table_fallback": "confusão de caractere OCR + tabela",
+        "extra_character_removed": "caractere extra removido (confiança 0)"
       }
     }
   },
