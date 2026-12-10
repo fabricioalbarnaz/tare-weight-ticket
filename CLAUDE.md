@@ -516,6 +516,36 @@ one failure being the already-documented pre-existing cold-start `/health`
 flake). **Committed to `main` locally, not yet pushed or deployed to any
 production install.**
 
+**Ticket plate edit, admin + operator (2026-12-09):** the ticket
+detail/edit screen's plate field, previously read-only, is now editable
+by both roles. Deliberately a new, dedicated endpoint
+(`PATCH /tickets/:id/plate`, `core-service/src/admin/routes.ts`) rather
+than folded into the existing `PATCH /tickets/:id/entry`/`/exit` edit
+endpoints — those have incompatible status rules (entry requires `OPEN`,
+exit blocks `ANOMALY`) that would have made plate editing unreachable on
+most real tickets, since the new endpoint deliberately has **no** status
+restriction (editable on `OPEN`, `CLOSED`, and `ANOMALY` alike). No
+plate-format validation either — free text, non-empty only, at the user's
+explicit request; a mandatory reason note is still required, matching the
+existing entry/exit edit pattern. New repository method
+`TicketRepository.updatePlate` (plain column update, no side effects,
+any status) and a new, distinct audit action `ticket_plate_edited` (kept
+separate from the existing `plate_edited`, which is the unrelated
+internal-truck-registry plate edit on a different table). UI: a new
+`EditPlateForm`, rendered alongside the entry `EditLegForm` in the ticket
+detail page's entry column, but backed by its own endpoint/mutation —
+entry editing itself is untouched. See
+docs/plans/2026-12-09-ticket-plate-edit-plan.md (now deleted, per the
+development-workflow rule below) for the planning discussion. Verified
+via the Alpine container: `lint`/`typecheck`/`build` clean across all
+workspaces; `core-service` test 512/518 (the 6 failures are pre-existing
+`beforeEach`/`createDb` hook timeouts under container CPU load, confirmed
+by re-running that suite alone with the identical 6 timing out and none
+related to this feature); `admin-ui` test 55/55 once run with
+`--max-workers=2` (the unconstrained run hit an unrelated vitest-pool
+worker-startup timeout affecting every test file in that workspace, a
+container resource issue rather than a code issue).
+
 `npm run lint`, `npm run typecheck`, `npm run test`, and `npm run build` all
 passed from the repo root as of the last phases merged; re-verify rather
 than trusting this note once new work lands.

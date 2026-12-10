@@ -9,6 +9,7 @@ import type {
   CurrentUser,
   EditEntryPayload,
   EditExitPayload,
+  EditPlatePayload,
   EditTruckPlatePayload,
   HardwareStatus,
   LoginPayload,
@@ -104,6 +105,10 @@ export const api = {
 
   editExit(id: number, payload: EditExitPayload): Promise<{ ticket: Ticket }> {
     return request(`/tickets/${id}/exit`, { method: 'PATCH', body: JSON.stringify(payload) });
+  },
+
+  editPlate(id: number, payload: EditPlatePayload): Promise<{ ticket: Ticket }> {
+    return request(`/tickets/${id}/plate`, { method: 'PATCH', body: JSON.stringify(payload) });
   },
 
   reprint(id: number, payload: ReprintPayload): Promise<{ ticket: Ticket }> {

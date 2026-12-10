@@ -138,6 +138,33 @@ describe('TicketRepository', () => {
     expect(repo.findOpenByPlate('RET1234')?.id).toBe(created.id);
   });
 
+  it('updatePlate overwrites the plate regardless of status', () => {
+    const open = repo.create({
+      plate: 'OLDOPEN1',
+      entryAt: new Date('2026-01-01T10:00:00Z'),
+      entryWeightKg: 1000,
+      entryCameraId: 'cam-1',
+      entryCaptureFailed: false,
+    });
+    const updatedOpen = repo.updatePlate(open.id, 'NEWOPEN1');
+    expect(updatedOpen.plate).toBe('NEWOPEN1');
+    expect(updatedOpen.status).toBe('OPEN');
+
+    const closed = repo.close(open.id, {
+      exitAt: new Date('2026-01-01T11:00:00Z'),
+      exitWeightKg: 500,
+      exitCameraId: 'cam-2',
+      exitCaptureFailed: false,
+    });
+    const updatedClosed = repo.updatePlate(closed.id, 'NEWCLOSE');
+    expect(updatedClosed.plate).toBe('NEWCLOSE');
+    expect(updatedClosed.status).toBe('CLOSED');
+  });
+
+  it('refuses to updatePlate on a nonexistent ticket', () => {
+    expect(() => repo.updatePlate(999999, 'WHATEVER')).toThrow(/not found/);
+  });
+
   it('findOpenByPlate returns the most recently opened ticket when more than one is OPEN for a plate', () => {
     const older = repo.create({
       plate: 'STACK002',

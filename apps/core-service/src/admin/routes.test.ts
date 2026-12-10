@@ -402,6 +402,127 @@ describe('PATCH /api/admin/tickets/:id/exit', () => {
   });
 });
 
+describe('PATCH /api/admin/tickets/:id/plate', () => {
+  it('edits the plate of an OPEN ticket and records an audit entry', async () => {
+    const cookie = await loginCookie();
+    const ticket = createOpenTicket('OLDPLATE');
+
+    const response = await app.inject({
+      method: 'PATCH',
+      url: `/api/admin/tickets/${ticket.id}/plate`,
+      headers: { cookie },
+      payload: { plate: 'NEWPLATE', reason: 'camera misread the plate' },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().ticket.plate).toBe('NEWPLATE');
+    const auditLog = repo.findAuditLogByTicketId(ticket.id);
+    expect(auditLog).toHaveLength(1);
+    expect(auditLog[0]!.action).toBe('ticket_plate_edited');
+    expect(JSON.parse(auditLog[0]!.payload!)).toEqual({
+      reason: 'camera misread the plate',
+      before: { plate: 'OLDPLATE' },
+      after: { plate: 'NEWPLATE' },
+    });
+  });
+
+  it('edits the plate of a CLOSED ticket', async () => {
+    const cookie = await loginCookie();
+    const ticket = createClosedTicket('CLOSEDPL');
+
+    const response = await app.inject({
+      method: 'PATCH',
+      url: `/api/admin/tickets/${ticket.id}/plate`,
+      headers: { cookie },
+      payload: { plate: 'FIXEDPL1', reason: 'wrong plate on close' },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().ticket.plate).toBe('FIXEDPL1');
+    expect(response.json().ticket.status).toBe('CLOSED');
+  });
+
+  it('edits the plate of an ANOMALY ticket', async () => {
+    const cookie = await loginCookie();
+    const anomaly = repo.flagAnomaly({
+      plate: 'ANOM0002',
+      exitAt: new Date(),
+      exitWeightKg: 9000,
+      exitCameraId: 'cam-2',
+      exitCaptureFailed: false,
+    });
+
+    const response = await app.inject({
+      method: 'PATCH',
+      url: `/api/admin/tickets/${anomaly.id}/plate`,
+      headers: { cookie },
+      payload: { plate: 'FIXEDANM', reason: 'identified the real plate' },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().ticket.plate).toBe('FIXEDANM');
+    expect(response.json().ticket.status).toBe('ANOMALY');
+  });
+
+  it('lets an operator edit the plate too, attributed to their own username', async () => {
+    createUser('op', 'operator');
+    const cookie = await loginCookie('op', 'user-password');
+    const ticket = createOpenTicket('OPEDIT01');
+
+    const response = await app.inject({
+      method: 'PATCH',
+      url: `/api/admin/tickets/${ticket.id}/plate`,
+      headers: { cookie },
+      payload: { plate: 'OPEDIT02', reason: 'operator fixed the plate' },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const auditLog = repo.findAuditLogByTicketId(ticket.id);
+    expect(auditLog[0]!.actor).toBe('op');
+  });
+
+  it('rejects an empty plate with 400', async () => {
+    const cookie = await loginCookie();
+    const ticket = createOpenTicket('EMPTYCHK');
+
+    const response = await app.inject({
+      method: 'PATCH',
+      url: `/api/admin/tickets/${ticket.id}/plate`,
+      headers: { cookie },
+      payload: { plate: '', reason: 'x' },
+    });
+
+    expect(response.statusCode).toBe(400);
+  });
+
+  it('rejects a missing reason with 400', async () => {
+    const cookie = await loginCookie();
+    const ticket = createOpenTicket('NOREASON');
+
+    const response = await app.inject({
+      method: 'PATCH',
+      url: `/api/admin/tickets/${ticket.id}/plate`,
+      headers: { cookie },
+      payload: { plate: 'SOMEPLAT' },
+    });
+
+    expect(response.statusCode).toBe(400);
+  });
+
+  it('returns 404 for a nonexistent ticket', async () => {
+    const cookie = await loginCookie();
+
+    const response = await app.inject({
+      method: 'PATCH',
+      url: `/api/admin/tickets/999999/plate`,
+      headers: { cookie },
+      payload: { plate: 'SOMEPLAT', reason: 'x' },
+    });
+
+    expect(response.statusCode).toBe(404);
+  });
+});
+
 describe('POST /api/admin/tickets/:id/reprint', () => {
   it('reprints a CLOSED ticket and records a reason when given', async () => {
     const cookie = await loginCookie();

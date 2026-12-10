@@ -10,6 +10,7 @@ import type {
   CurrentUser,
   EditEntryPayload,
   EditExitPayload,
+  EditPlatePayload,
   EditTruckPlatePayload,
   LoginPayload,
   ReprintPayload,
@@ -327,6 +328,26 @@ export const handlers = [
       exitAt: body.exitAt,
       exitWeightKg: body.exitWeightKg,
       reason: body.reason,
+    });
+
+    return HttpResponse.json({ ticket });
+  }),
+
+  http.patch(`${BASE}/tickets/:id/plate`, async ({ params, request }) => {
+    if (!requireAuth()) return unauthorized();
+    const id = Number(params.id);
+    const ticket = store.tickets.find((t) => t.id === id);
+    if (!ticket) return notFound(`Ticket ${id} not found`);
+    const body = (await request.json()) as EditPlatePayload;
+
+    const before = ticket.plate;
+    ticket.plate = body.plate;
+    ticket.updatedAt = new Date().toISOString();
+
+    appendAudit(ticket.id, currentUsername(), 'ticket_plate_edited', {
+      reason: body.reason,
+      before: { plate: before },
+      after: { plate: body.plate },
     });
 
     return HttpResponse.json({ ticket });

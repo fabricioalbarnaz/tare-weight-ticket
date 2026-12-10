@@ -23,6 +23,7 @@ import {
   createUserBodySchema,
   editEntryBodySchema,
   editExitBodySchema,
+  editPlateBodySchema,
   editTruckPlateBodySchema,
   listTicketsQuerySchema,
   listTimelineQuerySchema,
@@ -44,6 +45,7 @@ import {
   type CreateUserBody,
   type EditEntryBody,
   type EditExitBody,
+  type EditPlateBody,
   type EditTruckPlateBody,
   type ListTicketsQuery,
   type ListTimelineQuery,
@@ -93,6 +95,9 @@ const AUDIT_ACTIONS = {
   TICKET_CREATED: 'ticket_created_by_admin',
   ENTRY_EDITED: 'entry_edited',
   EXIT_EDITED: 'exit_edited',
+  // Distinct from TRUCK_AUDIT_ACTIONS.PLATE_EDITED below — that one is the
+  // internal-truck-registry plate edit, a different table/feature.
+  TICKET_PLATE_EDITED: 'ticket_plate_edited',
   REPRINT_REQUESTED: 'reprint_requested',
 } as const;
 
@@ -405,6 +410,40 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRoutesOp
           await options.printService.printIfNeeded(updated);
 
           reply.send({ ticket: serializeTicket(options.repo.findById(ticketId)!) });
+        },
+      );
+
+      // Plate edit (docs/plans/2026-12-09-ticket-plate-edit-plan.md) — a
+      // dedicated endpoint, deliberately not folded into the entry/exit
+      // edit endpoints above: those have status rules (OPEN-only,
+      // ANOMALY-blocked respectively) that would have made plate editing
+      // unreachable on most real tickets. No status restriction here —
+      // plate is editable on OPEN, CLOSED, and ANOMALY tickets alike.
+      instance.patch<{ Params: TicketIdParams; Body: EditPlateBody }>(
+        '/tickets/:id/plate',
+        { schema: { params: ticketIdParamsSchema, body: editPlateBodySchema }, preHandler: requireAuth },
+        async (request, reply) => {
+          const ticketId = Number(request.params.id);
+          const existing = options.repo.findById(ticketId);
+          if (!existing) {
+            reply.code(404).send('Ticket not found');
+            return;
+          }
+
+          const { plate, reason } = request.body;
+          const actor = request.adminUser!.username;
+
+          const updated = options.repo.transaction(() => {
+            const result = options.repo.updatePlate(ticketId, plate);
+            options.repo.appendAuditLog(ticketId, actor, AUDIT_ACTIONS.TICKET_PLATE_EDITED, {
+              reason,
+              before: { plate: existing.plate },
+              after: { plate },
+            });
+            return result;
+          });
+
+          reply.send({ ticket: serializeTicket(updated) });
         },
       );
 

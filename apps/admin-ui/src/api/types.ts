@@ -154,6 +154,11 @@ export interface EditExitPayload {
   reason: string;
 }
 
+export interface EditPlatePayload {
+  plate: string;
+  reason: string;
+}
+
 export interface ReprintPayload {
   reason?: string;
 }

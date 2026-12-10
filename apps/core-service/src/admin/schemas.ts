@@ -88,6 +88,16 @@ export const editExitBodySchema = {
   additionalProperties: false,
 } as const;
 
+export const editPlateBodySchema = {
+  type: 'object',
+  properties: {
+    plate: { type: 'string', minLength: 1 },
+    reason: { type: 'string', minLength: 1 },
+  },
+  required: ['plate', 'reason'],
+  additionalProperties: false,
+} as const;
+
 export const truckIdParamsSchema = {
   type: 'object',
   properties: {
@@ -213,6 +223,11 @@ export interface EditExitBody {
 
 export interface ReprintBody {
   reason?: string;
+}
+
+export interface EditPlateBody {
+  plate: string;
+  reason: string;
 }
 
 export interface TruckIdParams {

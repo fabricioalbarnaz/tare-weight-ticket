@@ -101,6 +101,44 @@ describe('TicketDetailPage', () => {
     expect(correctionBanner.textContent).toContain('RLI3H28');
   });
 
+  it('edits the plate with a reason and reflects the change in the header', async () => {
+    renderApp({ route: '/tickets/2' });
+    const user = await loginAsAdmin();
+
+    await screen.findByRole('heading', { name: /ticket #1002/i });
+    expect(screen.getByRole('heading', { name: /ticket #1002/i }).textContent).toContain('XYZ9876');
+
+    const plateForm = screen.getByRole('form', { name: /edit plate/i });
+    const plateInput = within(plateForm).getByLabelText(/plate/i);
+    await user.clear(plateInput);
+    await user.type(plateInput, 'NEWPLATE');
+    await user.type(within(plateForm).getByLabelText(/reason/i), 'Plate was mistyped at entry');
+    await user.click(within(plateForm).getByRole('button', { name: /save correction/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: /ticket #1002/i }).textContent).toContain('NEWPLATE');
+    });
+  });
+
+  // 2026-12-09: both roles can edit the plate — see docs/plans/2026-12-09-ticket-plate-edit-plan.md.
+  it('lets an operator edit the plate too', async () => {
+    renderApp({ route: '/tickets/2' });
+    const user = await loginAsOperator();
+
+    await screen.findByRole('heading', { name: /ticket #1002/i });
+
+    const plateForm = screen.getByRole('form', { name: /edit plate/i });
+    const plateInput = within(plateForm).getByLabelText(/plate/i);
+    await user.clear(plateInput);
+    await user.type(plateInput, 'OPFIXED1');
+    await user.type(within(plateForm).getByLabelText(/reason/i), 'Operator fixed a mistyped plate');
+    await user.click(within(plateForm).getByRole('button', { name: /save correction/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: /ticket #1002/i }).textContent).toContain('OPFIXED1');
+    });
+  });
+
   it('reprints a closed ticket after confirmation', async () => {
     renderApp({ route: '/tickets/2' });
     const user = await loginAsAdmin();

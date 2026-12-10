@@ -270,6 +270,21 @@
         "reason": "Explique a correção (mínimo de 5 caracteres)"
       }
     },
+    "editPlate": {
+      "ariaLabel": "Editar placa",
+      "heading": "Editar placa",
+      "plateLabel": "Placa",
+      "reason": "Motivo desta correção",
+      "reasonPlaceholder": "ex.: câmera leu a placa errada",
+      "submit": "Salvar correção",
+      "submitting": "Salvando…",
+      "success": "Salvo. Veja a trilha de auditoria abaixo.",
+      "error": "Não foi possível salvar. Tente novamente.",
+      "validation": {
+        "plateRequired": "Informe a placa",
+        "reason": "Explique a correção (mínimo de 5 caracteres)"
+      }
+    },
     "reprint": {
       "button": "Reimprimir ticket",
       "confirm": "Reimprimir #{{number}}?",
