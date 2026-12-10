@@ -5,6 +5,7 @@ import { api } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { AuditLogList } from '../components/AuditLogList';
 import { EditLegForm } from '../components/forms/EditLegForm';
+import { EditPlateForm } from '../components/forms/EditPlateForm';
 import { ReprintButton } from '../components/forms/ReprintButton';
 import { StatusBadge } from '../components/tickets/StatusBadge';
 import { formatDateTime, formatWeight } from '../lib/datetime';
@@ -163,7 +164,10 @@ export function TicketDetailPage() {
       </dl>
 
       <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <EditLegForm ticket={ticket} leg="entry" />
+        <div className="space-y-4">
+          <EditLegForm ticket={ticket} leg="entry" />
+          <EditPlateForm ticket={ticket} />
+        </div>
         <EditLegForm ticket={ticket} leg="exit" />
       </div>
 

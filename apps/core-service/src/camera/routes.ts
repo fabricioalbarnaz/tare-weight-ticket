@@ -121,12 +121,22 @@ async function readAnprEvent(
 }
 
 /** How `PlateNormalizationLogger`-less callers (here, and the Admin UI timeline) label which fallback resolved a correction. */
-type PlateCorrectionMethod = 'recurring_table' | 'ocr_format_fallback' | 'confusion_table_fallback';
+type PlateCorrectionMethod = 'recurring_table' | 'ocr_format_fallback' | 'confusion_table_fallback' | 'extra_character_removed';
 
+/**
+ * When `correctedByExtraCharacterRemoval` and one of the other three flags
+ * are both set (an extra character was dropped *and* the resulting plate
+ * needed the table/OCR fallback to be confirmed), the other flag's method
+ * wins — `readPlate`/`correctedPlate` on the logged event already differ
+ * in length, which is enough to tell the two apart later.
+ * `extra_character_removed` only applies when dropping the character was,
+ * on its own, enough to produce a recognized format.
+ */
 function plateCorrectionMethod(result: NormalizedPlateResult): PlateCorrectionMethod | null {
   if (result.correctedFromRecurringPlates) return 'recurring_table';
   if (result.correctedByOcrConfusion) return 'ocr_format_fallback';
   if (result.correctedByConfusionTableFallback) return 'confusion_table_fallback';
+  if (result.correctedByExtraCharacterRemoval) return 'extra_character_removed';
   return null;
 }
 

@@ -171,7 +171,8 @@
       "method": {
         "recurring_table": "recurring-plates table",
         "ocr_format_fallback": "OCR character confusion (format)",
-        "confusion_table_fallback": "OCR character confusion + table"
+        "confusion_table_fallback": "OCR character confusion + table",
+        "extra_character_removed": "extra character removed (confidence 0)"
       }
     }
   },
@@ -266,6 +267,21 @@
       "validation": {
         "dateTimeRequired": "Date and time are required",
         "weightPositive": "Weight must be greater than 0",
+        "reason": "Explain the correction (at least 5 characters)"
+      }
+    },
+    "editPlate": {
+      "ariaLabel": "Edit plate",
+      "heading": "Edit plate",
+      "plateLabel": "Plate",
+      "reason": "Reason for this correction",
+      "reasonPlaceholder": "e.g. camera misread the plate",
+      "submit": "Save correction",
+      "submitting": "Saving…",
+      "success": "Saved. See the audit trail below.",
+      "error": "Could not save. Please try again.",
+      "validation": {
+        "plateRequired": "Enter the plate",
         "reason": "Explain the correction (at least 5 characters)"
       }
     },

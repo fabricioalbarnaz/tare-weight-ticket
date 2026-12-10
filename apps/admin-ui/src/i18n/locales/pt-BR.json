@@ -171,7 +171,8 @@
       "method": {
         "recurring_table": "tabela de placas recorrentes",
         "ocr_format_fallback": "confusão de caractere OCR (formato)",
-        "confusion_table_fallback": "confusão de caractere OCR + tabela"
+        "confusion_table_fallback": "confusão de caractere OCR + tabela",
+        "extra_character_removed": "caractere extra removido (confiança 0)"
       }
     }
   },
@@ -266,6 +267,21 @@
       "validation": {
         "dateTimeRequired": "Data e hora são obrigatórias",
         "weightPositive": "O peso deve ser maior que 0",
+        "reason": "Explique a correção (mínimo de 5 caracteres)"
+      }
+    },
+    "editPlate": {
+      "ariaLabel": "Editar placa",
+      "heading": "Editar placa",
+      "plateLabel": "Placa",
+      "reason": "Motivo desta correção",
+      "reasonPlaceholder": "ex.: câmera leu a placa errada",
+      "submit": "Salvar correção",
+      "submitting": "Salvando…",
+      "success": "Salvo. Veja a trilha de auditoria abaixo.",
+      "error": "Não foi possível salvar. Tente novamente.",
+      "validation": {
+        "plateRequired": "Informe a placa",
         "reason": "Explique a correção (mínimo de 5 caracteres)"
       }
     },

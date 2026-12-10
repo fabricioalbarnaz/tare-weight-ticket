@@ -43,6 +43,7 @@ describe('normalizePlateReading', () => {
       correctedFromRecurringPlates: false,
       correctedByOcrConfusion: false,
       correctedByConfusionTableFallback: false,
+      correctedByExtraCharacterRemoval: false,
     });
   });
 
@@ -81,6 +82,7 @@ describe('normalizePlateReading', () => {
       correctedFromRecurringPlates: false,
       correctedByOcrConfusion: false,
       correctedByConfusionTableFallback: false,
+      correctedByExtraCharacterRemoval: false,
     });
     expect(logs).toEqual([]);
   });
@@ -101,6 +103,7 @@ describe('normalizePlateReading', () => {
       correctedFromRecurringPlates: true,
       correctedByOcrConfusion: false,
       correctedByConfusionTableFallback: false,
+      correctedByExtraCharacterRemoval: false,
     });
   });
 
@@ -113,7 +116,7 @@ describe('normalizePlateReading', () => {
       charConfidence: [99, 99, 99, 99, 99, 99, 99],
     });
 
-    expect(result).toEqual({ plate: 'RL13H28', correctedFromRecurringPlates: false, correctedByOcrConfusion: false, correctedByConfusionTableFallback: false });
+    expect(result).toEqual({ plate: 'RL13H28', correctedFromRecurringPlates: false, correctedByOcrConfusion: false, correctedByConfusionTableFallback: false, correctedByExtraCharacterRemoval: false });
   });
 
   it('does not correct against a recurring plate that differs by more than one character', () => {
@@ -125,7 +128,7 @@ describe('normalizePlateReading', () => {
       charConfidence: [99, 99, 69, 99, 99, 50, 50],
     });
 
-    expect(result).toEqual({ plate: 'RL13H00', correctedFromRecurringPlates: false, correctedByOcrConfusion: false, correctedByConfusionTableFallback: false });
+    expect(result).toEqual({ plate: 'RL13H00', correctedFromRecurringPlates: false, correctedByOcrConfusion: false, correctedByConfusionTableFallback: false, correctedByExtraCharacterRemoval: false });
   });
 
   it('falls through to the OCR-confusion fallback when more than one recurring plate could match', () => {
@@ -141,7 +144,7 @@ describe('normalizePlateReading', () => {
       charConfidence: [99, 99, 69, 99, 99, 99, 99],
     });
 
-    expect(result).toEqual({ plate: 'RLI3H28', correctedFromRecurringPlates: false, correctedByOcrConfusion: true, correctedByConfusionTableFallback: false });
+    expect(result).toEqual({ plate: 'RLI3H28', correctedFromRecurringPlates: false, correctedByOcrConfusion: true, correctedByConfusionTableFallback: false, correctedByExtraCharacterRemoval: false });
   });
 
   it('leaves the plate unchanged when no recurring plate matches and the low-confidence character has no OCR-confusion fix', () => {
@@ -155,7 +158,7 @@ describe('normalizePlateReading', () => {
       charConfidence: [99, 99, 99, 99, 50, 99, 99],
     });
 
-    expect(result).toEqual({ plate: 'RL13H28', correctedFromRecurringPlates: false, correctedByOcrConfusion: false, correctedByConfusionTableFallback: false });
+    expect(result).toEqual({ plate: 'RL13H28', correctedFromRecurringPlates: false, correctedByOcrConfusion: false, correctedByConfusionTableFallback: false, correctedByExtraCharacterRemoval: false });
   });
 
   it('tries the OCR-confusion fix only on the single lowest-confidence character, even when others are also low', () => {
@@ -168,7 +171,7 @@ describe('normalizePlateReading', () => {
       charConfidence: [99, 99, 60, 99, 80, 99, 99],
     });
 
-    expect(result).toEqual({ plate: 'RLI3H28', correctedFromRecurringPlates: false, correctedByOcrConfusion: true, correctedByConfusionTableFallback: false });
+    expect(result).toEqual({ plate: 'RLI3H28', correctedFromRecurringPlates: false, correctedByOcrConfusion: true, correctedByConfusionTableFallback: false, correctedByExtraCharacterRemoval: false });
   });
 
   it('corrects IR17D82 to the Brazil Mercosul format via the lone low-confidence character (empty recurring-plates table)', () => {
@@ -178,7 +181,7 @@ describe('normalizePlateReading', () => {
       charConfidence: [99, 99, 90, 99, 99, 99, 99],
     });
 
-    expect(result).toEqual({ plate: 'IRI7D82', correctedFromRecurringPlates: false, correctedByOcrConfusion: true, correctedByConfusionTableFallback: false });
+    expect(result).toEqual({ plate: 'IRI7D82', correctedFromRecurringPlates: false, correctedByOcrConfusion: true, correctedByConfusionTableFallback: false, correctedByExtraCharacterRemoval: false });
   });
 
   it('corrects IR17D82 via the recurring-plates table instead, when IRI7D82 is already in it', () => {
@@ -190,7 +193,7 @@ describe('normalizePlateReading', () => {
       charConfidence: [99, 99, 90, 99, 99, 99, 99],
     });
 
-    expect(result).toEqual({ plate: 'IRI7D82', correctedFromRecurringPlates: true, correctedByOcrConfusion: false, correctedByConfusionTableFallback: false });
+    expect(result).toEqual({ plate: 'IRI7D82', correctedFromRecurringPlates: true, correctedByOcrConfusion: false, correctedByConfusionTableFallback: false, correctedByExtraCharacterRemoval: false });
   });
 
   it('does not correct when more than one OCR-confusion substitution would produce a valid format', () => {
@@ -204,7 +207,7 @@ describe('normalizePlateReading', () => {
       charConfidence: [50, 99, 99, 99, 99, 99, 99],
     });
 
-    expect(result).toEqual({ plate: '0BC1234', correctedFromRecurringPlates: false, correctedByOcrConfusion: false, correctedByConfusionTableFallback: false });
+    expect(result).toEqual({ plate: '0BC1234', correctedFromRecurringPlates: false, correctedByOcrConfusion: false, correctedByConfusionTableFallback: false, correctedByExtraCharacterRemoval: false });
   });
 
   it('corrects via OCR confusion when exactly one of several confusable characters produces a valid format', () => {
@@ -222,6 +225,7 @@ describe('normalizePlateReading', () => {
       correctedFromRecurringPlates: false,
       correctedByOcrConfusion: true,
       correctedByConfusionTableFallback: false,
+      correctedByExtraCharacterRemoval: false,
     });
   });
 
@@ -247,6 +251,95 @@ describe('normalizePlateReading', () => {
       correctedFromRecurringPlates: false,
       correctedByOcrConfusion: false,
       correctedByConfusionTableFallback: false,
+      correctedByExtraCharacterRemoval: false,
+    });
+  });
+});
+
+describe('normalizePlateReading — extra character removal (8-char read, one confidence-0 character)', () => {
+  it('drops the confidence-0 character and corrects via the recurring-plates table (RLI3H2AA -> RLI3H28)', () => {
+    // The real case (2026-12-04): the camera read RLI3H2AA, confidence 0 on
+    // the trailing second 'A' — dropping it leaves RLI3H2A, which isn't a
+    // recognized format on its own, but is a one-character match (idx6,
+    // confidence 81) against the recurring plate RLI3H28.
+    seedRecurringPlate('RLI3H28');
+
+    const result = normalizePlateReading(db, {
+      plate: 'RLI3H2AA',
+      confidenceLevel: 93,
+      charConfidence: [98, 96, 95, 99, 93, 99, 81, 0],
+    });
+
+    expect(result).toEqual({
+      plate: 'RLI3H28',
+      correctedFromRecurringPlates: true,
+      correctedByOcrConfusion: false,
+      correctedByConfusionTableFallback: false,
+      correctedByExtraCharacterRemoval: true,
+    });
+  });
+
+  it('drops the confidence-0 character and accepts the result when it is, on its own, a recognized format', () => {
+    const result = normalizePlateReading(db, {
+      plate: 'ABC1234X',
+      confidenceLevel: 90,
+      charConfidence: [99, 99, 99, 99, 99, 99, 99, 0],
+    });
+
+    expect(result).toEqual({
+      plate: 'ABC1234',
+      correctedFromRecurringPlates: false,
+      correctedByOcrConfusion: false,
+      correctedByConfusionTableFallback: false,
+      correctedByExtraCharacterRemoval: true,
+    });
+  });
+
+  it('leaves an 8-character read unchanged when no character has confidence 0', () => {
+    const result = normalizePlateReading(db, {
+      plate: 'ABC1234X',
+      confidenceLevel: 90,
+      charConfidence: [99, 99, 99, 99, 99, 99, 99, 60],
+    });
+
+    expect(result).toEqual({
+      plate: 'ABC1234X',
+      correctedFromRecurringPlates: false,
+      correctedByOcrConfusion: false,
+      correctedByConfusionTableFallback: false,
+      correctedByExtraCharacterRemoval: false,
+    });
+  });
+
+  it('leaves an 8-character read unchanged when more than one character has confidence 0 (ambiguous)', () => {
+    const result = normalizePlateReading(db, {
+      plate: 'ABC1234X',
+      confidenceLevel: 90,
+      charConfidence: [99, 99, 99, 99, 99, 99, 0, 0],
+    });
+
+    expect(result).toEqual({
+      plate: 'ABC1234X',
+      correctedFromRecurringPlates: false,
+      correctedByOcrConfusion: false,
+      correctedByConfusionTableFallback: false,
+      correctedByExtraCharacterRemoval: false,
+    });
+  });
+
+  it('leaves the original 8-character read unchanged when dropping the confidence-0 character still resolves to nothing', () => {
+    const result = normalizePlateReading(db, {
+      plate: 'ZZZZZZZX',
+      confidenceLevel: 90,
+      charConfidence: [99, 99, 99, 99, 99, 99, 99, 0],
+    });
+
+    expect(result).toEqual({
+      plate: 'ZZZZZZZX',
+      correctedFromRecurringPlates: false,
+      correctedByOcrConfusion: false,
+      correctedByConfusionTableFallback: false,
+      correctedByExtraCharacterRemoval: false,
     });
   });
 });
@@ -269,6 +362,7 @@ describe('normalizePlateReading against the real imported recurring-plates table
       correctedFromRecurringPlates: true,
       correctedByOcrConfusion: false,
       correctedByConfusionTableFallback: false,
+      correctedByExtraCharacterRemoval: false,
     });
   });
 
@@ -295,6 +389,7 @@ describe('normalizePlateReading against the real imported recurring-plates table
       correctedFromRecurringPlates: false,
       correctedByOcrConfusion: false,
       correctedByConfusionTableFallback: true,
+      correctedByExtraCharacterRemoval: false,
     });
   });
 
@@ -314,6 +409,7 @@ describe('normalizePlateReading against the real imported recurring-plates table
       correctedFromRecurringPlates: false,
       correctedByOcrConfusion: false,
       correctedByConfusionTableFallback: false,
+      correctedByExtraCharacterRemoval: false,
     });
   });
 
@@ -340,6 +436,7 @@ describe('normalizePlateReading against the real imported recurring-plates table
       correctedFromRecurringPlates: false,
       correctedByOcrConfusion: false,
       correctedByConfusionTableFallback: true,
+      correctedByExtraCharacterRemoval: false,
     });
   });
 });

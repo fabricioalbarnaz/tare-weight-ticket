@@ -226,6 +226,8 @@ export interface TicketRepository {
   findOpenTicketsEnteredAfter(cutoff: Date): Ticket[];
   create(input: CreateTicketInput): Ticket;
   updateEntry(ticketId: number, input: UpdateEntryInput): Ticket;
+  /** Plain plate update, any status — the manual ticket-plate-edit feature (docs/plans/2026-12-09-ticket-plate-edit-plan.md). No business-rule side effects. */
+  updatePlate(ticketId: number, plate: string): Ticket;
   close(ticketId: number, input: CloseTicketInput): Ticket;
   /** Corrects exit data on an already-CLOSED ticket (admin fix-after-the-fact), recomputing net weight. Does not change status. */
   correctExit(ticketId: number, input: CloseTicketInput): Ticket;
@@ -616,6 +618,21 @@ export function createTicketRepository(db: Db, events: TicketEvents = createTick
 
       if (!updated) {
         throw new Error(`Cannot update entry for ticket ${ticketId}: not found or not OPEN`);
+      }
+      events.emitChanged(updated);
+      return updated;
+    },
+
+    updatePlate(ticketId, plate) {
+      const updated = db
+        .update(tickets)
+        .set({ plate, updatedAt: new Date() })
+        .where(eq(tickets.id, ticketId))
+        .returning()
+        .get();
+
+      if (!updated) {
+        throw new Error(`Cannot update plate for ticket ${ticketId}: not found`);
       }
       events.emitChanged(updated);
       return updated;
