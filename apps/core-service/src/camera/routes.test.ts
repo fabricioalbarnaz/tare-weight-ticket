@@ -97,6 +97,12 @@ beforeEach(() => {
     driverSignalAdapter: createFakeDriverSignalAdapter(),
     printClient: createFakePrintClient(),
     adminSessionSecret: 'a'.repeat(32),
+    // minTicketDurationMs: 0 — these tests post an entrance then an exit
+    // for the same plate milliseconds apart (real wall-clock time), far
+    // under production's 2-minute default; the tests for the new gate
+    // below override this per-test instead. See
+    // docs/plans/2026-12-10-min-ticket-duration-plan.md.
+    ticketConfig: { reweighWindowMs: 2 * 60 * 60 * 1000, plateDeductionWindowMs: 24 * 60 * 60 * 1000, minTicketDurationMs: 0 },
   });
 });
 
@@ -1275,4 +1281,92 @@ describe('plate-normalization wired into the camera flow', () => {
 
     expect(response.json()).toEqual({ kind: 'plate_unreadable' });
   });
+});
+
+// See docs/plans/2026-12-10-min-ticket-duration-plan.md and master plan §5/§11.
+describe('minimum ticket duration', () => {
+  beforeEach(() => {
+    // Overrides the outer beforeEach's minTicketDurationMs: 0 with a
+    // realistic, non-zero value — this is the one describe block that
+    // actually exercises the gate; every other test in this file relies on
+    // posting an entrance then an exit milliseconds apart (real wall-clock
+    // time), which the production default would otherwise discard.
+    app = buildApp({
+      db,
+      scaleClient: createFakeScaleClient(),
+      driverSignalAdapter: createFakeDriverSignalAdapter(),
+      printClient: createFakePrintClient(),
+      adminSessionSecret: 'a'.repeat(32),
+      ticketConfig: {
+        reweighWindowMs: 2 * 60 * 60 * 1000,
+        plateDeductionWindowMs: 24 * 60 * 60 * 1000,
+        minTicketDurationMs: 2 * 60 * 1000,
+      },
+    });
+  });
+
+  it('discards an exit reading that would close the matching OPEN ticket less than 2 minutes after its entry', async () => {
+    nextScaleReading = { weightKg: 20000, weightCaptureFailed: false };
+    const entrance = await postEntrance({ plate: 'MTD0001' });
+    expect(entrance.json().kind).toBe('ticket_opened');
+
+    nextScaleReading = { weightKg: 8000, weightCaptureFailed: false };
+    const exit = await postExit({ plate: 'MTD0001' });
+
+    expect(exit.json()).toEqual({ kind: 'reading_too_soon_after_entry' });
+    expect(driverSignalCalls).toEqual(['in']);
+    expect(printCalls).toBe(0);
+    expect(repo.findOpenByPlate('MTD0001')?.id).toBe(entrance.json().ticketId);
+    // No second scale read for the discarded exit.
+    expect(scaleContexts).toHaveLength(1);
+
+    const discarded = repo
+      .listUnresolvedEvents({})
+      .items.find((e) => (JSON.parse(e.rawPayload) as { discarded?: string }).discarded === 'too_soon_after_entry');
+    expect(discarded).toBeDefined();
+  });
+
+  it('closes the ticket normally once at least 2 minutes have passed since entry', async () => {
+    nextScaleReading = { weightKg: 20000, weightCaptureFailed: false };
+    const entrance = await postEntrance({ plate: 'MTD0002' });
+    const ticket = repo.findById(entrance.json().ticketId)!;
+
+    repo.updateEntry(ticket.id, {
+      entryAt: new Date(Date.now() - 2 * 60 * 1000),
+      entryWeightKg: ticket.entryWeightKg,
+      entryCameraId: ticket.entryCameraId,
+      entryCaptureFailed: false,
+    });
+
+    nextScaleReading = { weightKg: 8000, weightCaptureFailed: false };
+    const exit = await postExit({ plate: 'MTD0002' });
+
+    expect(exit.json().kind).toBe('ticket_closed');
+  });
+
+  it("does not apply to an internal truck's tare-exit path, even with no elapsed time at all", async () => {
+    const truck = truckRepo.createTruck({ plate: 'MTD0003', label: 'Test truck' });
+    const conjunto = truckRepo.createConjunto({ name: 'Conjunto MTD0003' });
+    const assignment = truckRepo.assignConjuntoToTruck({
+      truckId: truck.id,
+      conjuntoId: conjunto.id,
+      tareWeightKg: 9000,
+    });
+    truckRepo.activateTruckConjunto(assignment.id);
+
+    nextScaleReading = { weightKg: 22000, weightCaptureFailed: false };
+    const exit = await postExit({ plate: 'MTD0003' });
+
+    expect(exit.json().kind).toBe('ticket_closed');
+  });
+
+  // The re-weigh and plate-misread-deduction cascade branches are exercised
+  // directly at the session-service level
+  // (`findExitCandidateEntryAtForMinDuration` in session-service.test.ts) —
+  // reproducing them here would also require a shorter
+  // `duplicatePlateDebounceMs` than `minTicketDurationMs`, since with equal
+  // (default) values a re-weigh candidate can never actually be "too soon"
+  // without first being caught by the existing duplicate-plate-exit
+  // debounce (its reused entryAt is always at or before the backdated exit
+  // that debounce requires).
 });

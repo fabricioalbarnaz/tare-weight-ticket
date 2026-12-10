@@ -27,6 +27,7 @@ beforeEach(() => {
   service = createSessionService(repo, truckRepo, {
     reweighWindowMs: 2 * 60 * 60 * 1000,
     plateDeductionWindowMs: 24 * 60 * 60 * 1000,
+    minTicketDurationMs: 2 * 60 * 1000,
   });
 });
 
@@ -1141,6 +1142,103 @@ describe('hasResolvableExitCandidate (master plan §5/§11)', () => {
     expect(
       service.hasResolvableExitCandidate('HRC9006', readQuality, new Date('2026-01-01T09:00:00Z')),
     ).toBe(true);
+  });
+});
+
+// See docs/plans/2026-12-10-min-ticket-duration-plan.md and master plan §5/§11.
+describe('findExitCandidateEntryAtForMinDuration (master plan §5/§11)', () => {
+  it('returns null for an empty/unreadable plate', () => {
+    expect(
+      service.findExitCandidateEntryAtForMinDuration('', undefined, new Date('2026-01-01T09:00:00Z')),
+    ).toBeNull();
+  });
+
+  it('returns null when there is no candidate at all', () => {
+    expect(
+      service.findExitCandidateEntryAtForMinDuration('FEC0000', undefined, new Date('2026-01-01T09:00:00Z')),
+    ).toBeNull();
+  });
+
+  it("returns the exact OPEN ticket's own entryAt", () => {
+    const entrance = service.handleEntranceReading({
+      rawPlate: 'FEC0001',
+      cameraId: 'cam-entrance-1',
+      timestamp: new Date('2026-01-01T08:00:00Z'),
+      weighingFinishedAt: new Date('2026-01-01T08:00:00Z'),
+      weightKg: 20000,
+      weightCaptureFailed: false,
+    });
+    if (entrance.kind !== 'ticket_opened') throw new Error('unreachable');
+
+    expect(
+      service.findExitCandidateEntryAtForMinDuration('FEC0001', undefined, new Date('2026-01-01T09:00:00Z')),
+    ).toEqual(new Date('2026-01-01T08:00:00Z'));
+  });
+
+  it("returns the re-weigh candidate's original entryAt, not its exitAt", () => {
+    service.handleEntranceReading({
+      rawPlate: 'FEC0002',
+      cameraId: 'cam-entrance-1',
+      timestamp: new Date('2026-01-01T08:00:00Z'),
+      weighingFinishedAt: new Date('2026-01-01T08:00:00Z'),
+      weightKg: 20000,
+      weightCaptureFailed: false,
+    });
+    const firstExit = service.handleExitReading({
+      rawPlate: 'FEC0002',
+      cameraId: 'cam-exit-1',
+      timestamp: new Date('2026-01-01T08:30:00Z'),
+      weighingFinishedAt: new Date('2026-01-01T08:30:00Z'),
+      weightKg: 19500,
+      weightCaptureFailed: false,
+    });
+    if (firstExit.kind !== 'ticket_closed') throw new Error('unreachable');
+
+    // 30 minutes after the close — within the default 2h re-weigh window,
+    // and no OPEN ticket exists any more.
+    expect(
+      service.findExitCandidateEntryAtForMinDuration('FEC0002', undefined, new Date('2026-01-01T09:00:00Z')),
+    ).toEqual(new Date('2026-01-01T08:00:00Z'));
+  });
+
+  it("returns the deduction-matched OPEN ticket's entryAt", () => {
+    const entrance = service.handleEntranceReading({
+      rawPlate: 'FEC0003',
+      cameraId: 'cam-entrance-1',
+      timestamp: new Date('2026-01-01T08:00:00Z'),
+      weighingFinishedAt: new Date('2026-01-01T08:00:00Z'),
+      weightKg: 68120,
+      weightCaptureFailed: false,
+    });
+    if (entrance.kind !== 'ticket_opened') throw new Error('unreachable');
+
+    const readQuality = { readPlate: 'FEC9003', confidenceLevel: 96, plateCharBelieve: [99, 99, 99, 60, 99, 99, 99] };
+    expect(
+      service.findExitCandidateEntryAtForMinDuration('FEC9003', readQuality, new Date('2026-01-01T09:00:00Z')),
+    ).toEqual(new Date('2026-01-01T08:00:00Z'));
+  });
+
+  it('returns null for an exact active internal-truck tare', () => {
+    const truck = truckRepo.createTruck({ plate: 'FEC0004', label: 'Test truck' });
+    const conjunto = truckRepo.createConjunto({ name: 'Conjunto FEC0004' });
+    const assignment = truckRepo.assignConjuntoToTruck({ truckId: truck.id, conjuntoId: conjunto.id, tareWeightKg: 9000 });
+    truckRepo.activateTruckConjunto(assignment.id);
+
+    expect(
+      service.findExitCandidateEntryAtForMinDuration('FEC0004', undefined, new Date('2026-01-01T09:00:00Z')),
+    ).toBeNull();
+  });
+
+  it('returns null for an active internal-truck tare found by plate-misread deduction', () => {
+    const truck = truckRepo.createTruck({ plate: 'FEC0005', label: 'Test truck' });
+    const conjunto = truckRepo.createConjunto({ name: 'Conjunto FEC0005' });
+    const assignment = truckRepo.assignConjuntoToTruck({ truckId: truck.id, conjuntoId: conjunto.id, tareWeightKg: 9000 });
+    truckRepo.activateTruckConjunto(assignment.id);
+
+    const readQuality = { readPlate: 'FEC9005', confidenceLevel: 96, plateCharBelieve: [99, 99, 99, 60, 99, 99, 99] };
+    expect(
+      service.findExitCandidateEntryAtForMinDuration('FEC9005', readQuality, new Date('2026-01-01T09:00:00Z')),
+    ).toBeNull();
   });
 });
 

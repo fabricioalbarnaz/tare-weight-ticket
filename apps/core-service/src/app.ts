@@ -16,7 +16,7 @@ import { createPrintService } from './printing/print-service.js';
 import { registerCameraRoutes } from './camera/routes.js';
 import { loadCameraConfig } from './camera/config.js';
 import { loadPlateNormalizationConfig } from './domain/plate-normalization-config.js';
-import { loadTicketConfig } from './tickets/config.js';
+import { loadTicketConfig, type TicketConfig } from './tickets/config.js';
 import { registerPrintRoutes } from './printing/routes.js';
 import { registerAdminRoutes } from './admin/routes.js';
 
@@ -43,6 +43,16 @@ export interface BuildAppOptions {
    * output).
    */
   logger?: FastifyBaseLogger;
+  /**
+   * Overrides the ticket business-rule windows (re-weigh, plate-deduction,
+   * minimum ticket duration) instead of reading them from the environment
+   * via `loadTicketConfig()`. Mainly for tests: the real wall-clock gap
+   * between an automated test's entrance and exit webhook calls is only
+   * ever milliseconds, far under production's 2-minute
+   * `minTicketDurationMs` default — see
+   * docs/plans/2026-12-10-min-ticket-duration-plan.md.
+   */
+  ticketConfig?: TicketConfig;
 }
 
 export function buildApp(options: BuildAppOptions): FastifyInstance {
@@ -71,7 +81,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   const ticketEvents = createTicketEvents();
   const weighingEvents = createWeighingEvents();
   const repo = createTicketRepository(options.db, ticketEvents);
-  const ticketConfig = loadTicketConfig();
+  const ticketConfig = options.ticketConfig ?? loadTicketConfig();
   const sessionService = createSessionService(repo, truckRepo, ticketConfig);
   const printService = createPrintService(repo, options.printClient);
 
@@ -100,6 +110,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     getMostRecentEntryAtByPlate: (plate) => repo.findMostRecentEntryAtByPlate(plate),
     getMostRecentExitAtByPlate: (plate) => repo.findMostRecentExitAtByPlate(plate),
     duplicatePlateDebounceMs: cameraConfig.duplicatePlateDebounceMs,
+    minTicketDurationMs: ticketConfig.minTicketDurationMs,
     recordRawEvent: (source, payload) => repo.recordRawEvent(source, payload),
     weighingEvents,
   });

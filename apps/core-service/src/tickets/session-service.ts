@@ -147,6 +147,25 @@ export interface SessionService {
     readQuality: CameraReadQuality | undefined,
     now: Date,
   ): boolean;
+  /**
+   * The `entryAt` this exit reading would reuse if it closed a ticket right
+   * now, via whichever of the exact-`OPEN`-ticket, re-weigh, or
+   * `OPEN`-ticket-deduction paths `handleExitReading` would pick (same
+   * priority order) — or `null` when none of those three apply: no
+   * candidate at all, or the only candidate is one of the two
+   * internal-truck tare paths (exact tare or tare-deduction), which this
+   * check deliberately excludes — see master plan §5/§11 "Minimum ticket
+   * duration" and docs/plans/2026-12-10-min-ticket-duration-plan.md. Used
+   * by `camera/routes.ts`'s pre-capture "too soon after entry" gate. An
+   * unreliable/unreadable plate (normalizes to `''`) always returns
+   * `null` — not this check's concern, left to the existing
+   * `plate_unreadable` path.
+   */
+  findExitCandidateEntryAtForMinDuration(
+    rawPlate: string,
+    readQuality: CameraReadQuality | undefined,
+    now: Date,
+  ): Date | null;
 }
 
 /**
@@ -186,6 +205,24 @@ interface ResolvedActiveTare {
   /** Set only when `tare` was found by deduction rather than an exact plate match. */
   deduction?: ActiveTareDeduction;
 }
+
+/**
+ * Which path (if any) an exit reading for this plate would resolve to right
+ * now, mirroring `handleExitReading`'s own priority cascade (exact tare,
+ * exact `OPEN` ticket, re-weigh, tare-deduction, `OPEN`-ticket-deduction)
+ * without requiring a captured weight. The three ticket-reusing kinds carry
+ * the `entryAt` they'd reuse; the two tare kinds don't, since they create
+ * and close a ticket in the same transaction (see
+ * docs/plans/2026-12-10-min-ticket-duration-plan.md). `resolveExitCandidate`
+ * below is the single place this cascade is defined — both
+ * `hasResolvableExitCandidate` and `findExitCandidateEntryAtForMinDuration`
+ * are thin wrappers over it.
+ */
+type ExitCandidateResolution =
+  | { kind: 'none' }
+  | { kind: 'tare_exact' }
+  | { kind: 'tare_deduction' }
+  | { kind: 'open_ticket' | 'reweigh' | 'open_ticket_deduction'; entryAt: Date | null };
 
 export function createSessionService(
   repo: TicketRepository,
@@ -230,39 +267,62 @@ export function createSessionService(
     };
   }
 
+  // Mirrors handleExitReading's cascade below: exact tare, exact ticket,
+  // re-weigh, then both deductions (tare, then ticket). See
+  // ExitCandidateResolution's own comment.
+  function resolveExitCandidate(
+    plate: string,
+    readQuality: CameraReadQuality | undefined,
+    now: Date,
+  ): ExitCandidateResolution {
+    if (truckRepo.findActiveTareByPlate(plate)) return { kind: 'tare_exact' };
+
+    const openTicket = repo.findOpenByPlate(plate);
+    if (openTicket) return { kind: 'open_ticket', entryAt: openTicket.entryAt };
+
+    const reweighCandidate = repo.findMostRecentClosedTicketByPlate(plate);
+    if (
+      reweighCandidate?.exitAt != null &&
+      now.getTime() - reweighCandidate.exitAt.getTime() <= ticketConfig.reweighWindowMs
+    ) {
+      return { kind: 'reweigh', entryAt: reweighCandidate.entryAt };
+    }
+
+    const tareDeductionMatch = findPlateDeductionMatch(
+      withGroundTruthConfidence(truckRepo.listActiveTares()),
+      plate,
+      readQuality,
+    );
+    if (tareDeductionMatch) return { kind: 'tare_deduction' };
+
+    const deductionMatch = findPlateDeductionMatch(
+      withStoredEntryConfidence(
+        repo.findOpenTicketsEnteredAfter(new Date(now.getTime() - ticketConfig.plateDeductionWindowMs)),
+      ),
+      plate,
+      readQuality,
+    );
+    if (deductionMatch) return { kind: 'open_ticket_deduction', entryAt: deductionMatch.candidate.entryAt };
+
+    return { kind: 'none' };
+  }
+
   return {
     hasResolvableExitCandidate(rawPlate, readQuality, now) {
       const plate = normalizePlate(rawPlate);
       if (plate === '') return true;
+      return resolveExitCandidate(plate, readQuality, now).kind !== 'none';
+    },
 
-      // Mirrors handleExitReading's cascade below: exact tare, exact
-      // ticket, re-weigh, then both deductions (tare, then ticket).
-      if (truckRepo.findActiveTareByPlate(plate)) return true;
-      if (repo.findOpenByPlate(plate)) return true;
+    findExitCandidateEntryAtForMinDuration(rawPlate, readQuality, now) {
+      const plate = normalizePlate(rawPlate);
+      if (plate === '') return null;
 
-      const reweighCandidate = repo.findMostRecentClosedTicketByPlate(plate);
-      if (
-        reweighCandidate?.exitAt != null &&
-        now.getTime() - reweighCandidate.exitAt.getTime() <= ticketConfig.reweighWindowMs
-      ) {
-        return true;
+      const resolution = resolveExitCandidate(plate, readQuality, now);
+      if (resolution.kind === 'none' || resolution.kind === 'tare_exact' || resolution.kind === 'tare_deduction') {
+        return null;
       }
-
-      const tareDeductionMatch = findPlateDeductionMatch(
-        withGroundTruthConfidence(truckRepo.listActiveTares()),
-        plate,
-        readQuality,
-      );
-      if (tareDeductionMatch) return true;
-
-      const deductionMatch = findPlateDeductionMatch(
-        withStoredEntryConfidence(
-          repo.findOpenTicketsEnteredAfter(new Date(now.getTime() - ticketConfig.plateDeductionWindowMs)),
-        ),
-        plate,
-        readQuality,
-      );
-      return deductionMatch !== undefined;
+      return resolution.entryAt;
     },
 
     handleEntranceReading(input) {

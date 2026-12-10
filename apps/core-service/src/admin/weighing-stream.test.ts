@@ -67,6 +67,11 @@ beforeEach(async () => {
     driverSignalAdapter: createFakeDriverSignalAdapter(),
     printClient: createFakePrintClient(),
     adminSessionSecret: 'a'.repeat(32),
+    // These tests post an entrance then an exit for the same plate
+    // milliseconds apart (real wall-clock time), far under production's
+    // 2-minute minTicketDurationMs default — see
+    // docs/plans/2026-12-10-min-ticket-duration-plan.md.
+    ticketConfig: { reweighWindowMs: 2 * 60 * 60 * 1000, plateDeductionWindowMs: 24 * 60 * 60 * 1000, minTicketDurationMs: 0 },
   });
   await app.listen({ port: 0, host: '127.0.0.1' });
   const address = app.server.address();
