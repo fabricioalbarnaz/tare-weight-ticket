@@ -1,9 +1,28 @@
 # Fix Hikvision driver-signal adapter: switch to the `barrierGate` endpoint
 
-**Status: step 1 done. Step 2 not started. Adapter temporarily disabled
-(2026-11-05) pending step 2 — see note below.**
+**Status: step 1 done. Adapter re-enabled 2026-12-02 — see correction
+below. Step 2's specific question (which `ctrlMode`/channel drives the
+siren, confirmed via multimeter) is still not separately recorded.**
 
-## Temporarily disabled (2026-11-05)
+## Correction (2026-12-02): the siren was confirmed working — it was disabled because it kept firing, not because it was unconfirmed
+
+The 2026-11-05 note below, written at the time, says the adapter was
+turned off because the audible result was never confirmed. Per the user
+(2026-12-02), that's not the actual reason: **the siren was confirmed
+working on-site and was turned off because it was firing** (not because
+it didn't work). This session found no written record of the actual
+on-site confirmation anywhere in the repo (git history, this plan, the
+runbook, or the master plan's §11) — the note below appears to have
+mis-recorded the reason at the time. Trust the user's account over the
+text below. `DRIVER_SIGNAL_ADAPTER` was restored to `hikvision-isapi` in
+`.env` today, same config otherwise (URLs/channel/`ctrlMode=open` both
+directions, unchanged since 2026-11-04) — runtime on/off is now the
+`siren_in_enabled`/`siren_out_enabled` toggles in the Admin UI
+"Configuração" screen (added 2026-12-01) rather than this env var;
+both are currently left off at the user's request. See master plan §11
+for the cross-reference.
+
+## Temporarily disabled (2026-11-05) — see correction above, reason as originally recorded (now believed inaccurate)
 
 The siren trigger was never confirmed to actually sound on-site (step 2
 below) and had been running live in production since 2026-11-04 on an

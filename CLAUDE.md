@@ -516,6 +516,73 @@ one failure being the already-documented pre-existing cold-start `/health`
 flake). **Committed to `main` locally, not yet pushed or deployed to any
 production install.**
 
+**DB-backed config table + "Configuração" admin tab for siren on/off
+(2026-12-01):** a new `system_config(key, value, updated_at)` table
+(migration `0006_workable_chat.sql`, generic key-value so later configs
+need no further migration) backs two named flags,
+`siren_in_enabled`/`siren_out_enabled`, editable at runtime from a new,
+admin-only "Configuração" screen (`apps/admin-ui/src/pages/ConfigPage.tsx`,
+two toggles, saves immediately on change, no separate "Save" button) via
+`GET`/`PATCH /api/admin/config`. Unlike every other tunable in this system
+(`CAMERA_DUPLICATE_PLATE_DEBOUNCE_MS`, `MIN_CONFIDENCE_LEVEL`, etc., all
+fixed env vars), the user explicitly wanted this one changeable without a
+container restart. **Behavior change on deploy, confirmed with the
+user:** a missing row defaults to `false` (disabled) — the new
+`systemConfigRepository.getSirenConfig()` check runs first in
+`camera/routes.ts`'s entrance/exit handlers, ahead of the existing
+`plate_unreadable`/failed-capture/zero-weight withholding conditions, so
+on a fresh deploy **both directions' driver signal go silent** until an
+admin visits "Configuração" and turns them on — the ticket workflow
+itself (open/close/print) is completely unaffected either way. See
+`docs/plans/2026-12-01-siren-enable-config-plan.md` (deleted once this
+note was added, per the development-workflow rule below) for the full
+step-by-step. Verified via the Alpine container (`lint`/`typecheck`/
+`build` clean; `test` core-service 500/501, the 1 failure being the
+already-documented pre-existing cold-start `/health` flake; admin-ui
+59/59 including the 2 new `ConfigPage.test.tsx` tests).
+
+**Redeploy (2026-12-02):** the zero-weight signal suppression and the
+siren on/off config table above (schema change: new `system_config`
+table, migration `0006_workable_chat.sql`) were deployed together to this
+production install. Verified via the Alpine container
+(`lint`/`typecheck`/`build` clean; `test` core-service 501/501 on retry —
+first run hit the documented `/health` cold-start flake, confirmed
+non-reproducing; print-bridge 15/15; scale-bridge 11/11). Live
+`tare.sqlite` backed up online (`better-sqlite3` `.backup()`) to
+`data/backup-before-rebuild-20261202/tare.online-backup.sqlite` and the
+prior image tagged `docker-core-service:rollback-20261202` before
+rebuilding. Post-deploy: container healthy, migration applied
+(`system_config` table present), ticket count unchanged (1187 / last id
+1192), no errors in startup logs. **Both siren flags left at their
+default `false`** (driver signal silent on both directions) — deliberate,
+per the user, pending on-site audible confirmation of the Hikvision relay
+siren path, which `docs/runbooks/hikvision-tcg406-relay-findings.md`
+records as still unconfirmed (HTTP calls to the camera succeed, but no
+audible result was ever confirmed on this install's actual hardware as of
+its last test, 2026-11-04) — so this deploy may not be an actual change
+in physical behavior, just the first time it's accurately reflected and
+controllable in software.
+
+**Correction (2026-12-02, same day): the siren adapter note above was
+wrong about why it had been disabled.** Per the user, the Hikvision siren
+*was* confirmed working on-site back in 2026-11-04/05 — it was turned off
+because it kept firing, not because the audible result was unconfirmed.
+This session found no written record anywhere in the repo (git history,
+`docs/runbooks/hikvision-tcg406-relay-findings.md`,
+`docs/plans/2026-11-04-hikvision-barriergate-endpoint-fix-plan.md`, or
+this file) of that actual confirmation — the existing notes all describe
+an inconclusive on-site test and reflect a different, apparently
+mistaken, reason for the 2026-11-05 `.env` revert. Trust the user's
+account over that prior text. `.env`'s `DRIVER_SIGNAL_ADAPTER` was
+restored from `http-relay` back to `hikvision-isapi` today (same
+URLs/channel/`ctrlMode` as 2026-11-04, unchanged) and `core-service`
+restarted to apply it (container healthy afterward, no code/schema
+change). Both `siren_in_enabled`/`siren_out_enabled` toggles are left at
+their default `false` per the user — this restores the *adapter*, not
+the audible signal itself, which stays off until the toggles are
+switched on from the Admin UI "Configuração" screen. See the plan file
+above for the fuller correction note.
+
 `npm run lint`, `npm run typecheck`, `npm run test`, and `npm run build` all
 passed from the repo root as of the last phases merged; re-verify rather
 than trusting this note once new work lands.
