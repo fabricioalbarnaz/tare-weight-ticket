@@ -669,8 +669,78 @@ clean across all workspaces; `core-service` test suite passed with the same
 pre-existing container-load `beforeEach`/`createDb` hook-timeout flakes
 documented above (confirmed unrelated to this feature by re-running each
 affected file/test in isolation — every test this feature touched or added
-passed). **Not yet committed, pushed, or deployed to any production
-install** — the user handles commits themselves.
+passed).
+
+**Discard reading on weight-capture failure (2026-12-11):** when the scale
+read for an entrance/exit reading fails to produce a valid weight
+(`ScaleReadResult.weightCaptureFailed === true` — a real hardware
+timeout/error, or a stable reading below `SCALE_MIN_VALID_WEIGHT_KG`, which
+already surfaces as a `stability_timeout` by the time `SessionService` sees
+it), the event is now discarded outright instead of opening, closing, or
+flagging a ticket — at the user's explicit request, confirmed case by case.
+This collapses five previously distinct branches into one early-exit check
+at the top of `handleEntranceReading`/`handleExitReading` (before any
+tare/ticket lookup): an entrance with no tare match no longer opens an
+`OPEN` ticket with a null weight; neither entrance nor exit tare match
+creates-and-immediately-closes a ticket with a null weight; an exit with an
+exact `OPEN`-ticket match no longer appends an `exit_capture_failed` audit
+entry to it (the ticket is left completely untouched); an exit with no
+match at all no longer flags an `ANOMALY`. Only a `camera_entrance`/
+`camera_exit` + `scale` raw-event pair is recorded (`discarded:
+'weight_capture_failed'`), the same pattern as every other discarded
+reading. `camera/routes.ts` needed no changes (its driver-signal gating and
+response-building are already keyed generically off `result.kind`/
+`'ticket' in result`), but `camera/weighing-events.ts` and the admin-ui's
+`useWeighingEvents.ts` each have their own copy of the `WeighingOutcome`
+union and both needed the new `reading_weight_capture_failed` kind added;
+`LiveWeighingPanel.tsx` gained an explicit branch for it (the existing
+generic fallback silently caught it but always with entrance wording, even
+on an exit failure). The `TICKET_AUDIT_ACTIONS`/schema columns/`ANOMALY`
+status this removes the *creation* of are otherwise untouched — still
+needed to render historical tickets/audit rows from before this change.
+See `docs/plans/2026-12-11-discard-on-weight-capture-failure-plan.md` (now
+deleted, per the development-workflow rule below) for the full case-by-case
+table. Verified via the Alpine container: `lint`/`typecheck`/`build` clean;
+`test` core-service 490/490 (workspace total at the time), no flake.
+
+**Fix (2026-12-12): the min-ticket-duration gate above broke one test that
+had been merged without being caught.** While verifying this session's
+deploy, `camera/routes.test.ts`'s "end to end with the real TCP scale
+client" `MFX8B10/IRR7J60` preemption scenario failed deterministically (not
+a container-load flake — confirmed by bisecting to commit `536e2f7`
+itself, before any of today's changes, and reproducing it in isolation on
+a clean re-run). That describe block builds its own `buildApp` instance
+and was missed when `536e2f7` added a `ticketConfig` override to the outer
+`beforeEach` for exactly this reason (tests that post an entrance then an
+exit for the same plate milliseconds apart); without the override, the new
+`checkTooSoonAfterEntry` gate (correctly, per production's 2-minute
+default) discarded the scenario's exit before the scale was ever read, so
+the test's second expected scale read never started. This had been on
+`main` uncaught since `536e2f7` merged — a gap in that commit's own
+verification, not a new regression from today's work. Fixed by giving that
+fixture the same `minTicketDurationMs: 0` override as its sibling.
+
+**Redeploy (2026-12-12):** the min-ticket-duration gate (`536e2f7`), the
+discard-on-weight-capture-failure feature above (`8a784fc`), and the test
+fixture fix above — all business-logic/test-only, no schema change — were
+deployed to this production install. Verified via the Alpine container on
+an isolated `git archive HEAD` copy (not the repo root, per the
+established reason): `lint` clean except the already-documented
+pre-existing `.scratch-query.js` errors (unrelated ad-hoc script,
+committed in `bbe8a2c`); `build` clean; `typecheck` clean (run after
+`build`, since `@tare/shared`'s type declarations only exist once its own
+`dist` is built — running `typecheck` alone from a fresh install produces
+a spurious `Cannot find module '@tare/shared'` error in `core-service`/
+`print-bridge` that has nothing to do with this deploy's changes, a
+one-time false alarm worth remembering for next time); `test` 527/527
+core-service + 15/15 print-bridge + 11/11 scale-bridge, no flake once the
+fixture above was fixed. Live `tare.sqlite` backed up online
+(`better-sqlite3` `.backup()`, `integrity_check` ok) to
+`data/backup-before-rebuild-20261212/tare.online-backup.sqlite` and the
+prior image tagged `docker-core-service:rollback-20261212` before
+rebuilding. Post-deploy: container healthy, `/health` 200, ticket count
+unchanged (1464 / last id 1469), `plates` 2208 rows, no errors in startup
+logs.
 
 `npm run lint`, `npm run typecheck`, `npm run test`, and `npm run build` all
 passed from the repo root as of the last phases merged; re-verify rather
