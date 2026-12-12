@@ -279,14 +279,13 @@ describe('POST /webhooks/camera/entrance', () => {
     expect(repo.findById(first.json().ticketId)?.status).toBe('OPEN');
   });
 
-  it('records entryCaptureFailed when the scale times out, and withholds the driver signal', async () => {
+  it('discards the reading (no ticket) when the scale times out, and withholds the driver signal', async () => {
     nextScaleReading = { weightKg: null, weightCaptureFailed: true };
 
-    await postEntrance({ plate: 'TIME001' });
+    const response = await postEntrance({ plate: 'TIME001' });
 
-    const ticket = repo.findOpenByPlate('TIME001');
-    expect(ticket?.entryWeightKg).toBeNull();
-    expect(ticket?.entryCaptureFailed).toBe(true);
+    expect(response.json()).toEqual({ kind: 'reading_weight_capture_failed' });
+    expect(repo.findOpenByPlate('TIME001')).toBeUndefined();
     // Never auto-release without a captured weight — the truck stays held
     // until an operator corrects the record (manual release button, not
     // modeled here).
@@ -538,7 +537,7 @@ describe('POST /webhooks/camera/exit', () => {
     expect(scaleContexts.length).toBe(1);
   });
 
-  it('still flags an anomaly if a found re-weigh candidate exists but the scale capture then fails', async () => {
+  it('discards the reading (not an anomaly) when a found re-weigh candidate exists but the scale capture then fails', async () => {
     nextScaleReading = { weightKg: 20000, weightCaptureFailed: false };
     await postEntrance({ plate: 'NMT0003' });
     nextScaleReading = { weightKg: 19500, weightCaptureFailed: false };
@@ -555,25 +554,24 @@ describe('POST /webhooks/camera/exit', () => {
     nextScaleReading = { weightKg: null, weightCaptureFailed: true };
     const failedExit = await postExit({ plate: 'NMT0003' });
 
-    expect(failedExit.json().kind).toBe('anomaly_flagged');
-    const ticket = repo.findById(failedExit.json().ticketId);
-    expect(ticket?.status).toBe('ANOMALY');
+    expect(failedExit.json()).toEqual({ kind: 'reading_weight_capture_failed' });
+    expect(repo.findById(originalTicket.id)?.status).toBe('CLOSED');
   });
 
-  it('leaves the ticket OPEN and withholds the driver signal when the exit scale read times out', async () => {
+  it('discards the reading and leaves the ticket OPEN, untouched, when the exit scale read times out', async () => {
     nextScaleReading = { weightKg: 15000, weightCaptureFailed: false };
-    await postEntrance({ plate: 'EXITFAI' });
+    const entrance = await postEntrance({ plate: 'EXITFAI' });
 
     nextScaleReading = { weightKg: null, weightCaptureFailed: true };
     const exit = await postExit({ plate: 'EXITFAI' });
 
     // Never auto-close/release without a captured weight — there is no way
     // to re-weigh the truck once it has left the scale, so the ticket is
-    // left OPEN, waiting for a later successful exit read or a manual
-    // admin correction (PATCH /tickets/:id/exit already closes an OPEN
-    // ticket, unchanged).
-    expect(exit.json().kind).toBe('exit_capture_pending');
-    const ticket = repo.findById(exit.json().ticketId);
+    // left OPEN, untouched, waiting for a later successful exit read or a
+    // manual admin correction (PATCH /tickets/:id/exit already closes an
+    // OPEN ticket, unchanged).
+    expect(exit.json()).toEqual({ kind: 'reading_weight_capture_failed' });
+    const ticket = repo.findById(entrance.json().ticketId);
     expect(ticket?.status).toBe('OPEN');
     expect(ticket?.exitCaptureFailed).toBe(false);
     expect(ticket?.netWeightKg).toBeNull();

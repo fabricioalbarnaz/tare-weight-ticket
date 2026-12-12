@@ -8,6 +8,7 @@ import { buildApp } from '../app.js';
 import { createDb, type Db } from '../db/client.js';
 import { seedAdminUser } from '../db/seed-admin.js';
 import { createTruckRepository } from '../trucks/repository.js';
+import { createTicketRepository } from '../tickets/repository.js';
 import type { ScaleClient, ScaleReadResult, ScaleStatus } from '../scale/types.js';
 import type { DriverSignalAdapter, DriverSignalStatus } from '../driver-signal/types.js';
 import type { PrintClient } from '../printing/print-client.js';
@@ -286,10 +287,10 @@ describe('weighing narration on GET /api/admin/tickets/stream', () => {
     });
   });
 
-  it('emits exit_capture_pending with the ticket still OPEN when the exit weight capture fails', async () => {
+  it('emits reading_weight_capture_failed with no ticket when the exit weight capture fails (discarded, ticket left OPEN untouched)', async () => {
     const cookie = await loginCookie();
     nextScaleReading = { weightKg: 20000, weightCaptureFailed: false };
-    await postCameraEvent('/webhooks/camera/entrance', { plate: 'FAIL001' });
+    const entrance = await postCameraEvent('/webhooks/camera/entrance', { plate: 'FAIL001' });
 
     nextScaleReading = { weightKg: null, weightCaptureFailed: true, failureReason: 'stability_timeout' };
     const frames = await collectSseEventsUntil(cookie, 'weighing-result', () =>
@@ -299,11 +300,14 @@ describe('weighing narration on GET /api/admin/tickets/stream', () => {
     const result = frames.find((frame) => frame.event === 'weighing-result');
     expect(result?.data).toMatchObject({
       direction: 'exit',
-      outcome: 'exit_capture_pending',
+      outcome: 'reading_weight_capture_failed',
       weightCaptureFailed: true,
       failureReason: 'stability_timeout',
     });
-    expect((result?.data as { ticket: unknown }).ticket).toMatchObject({ status: 'OPEN' });
+    expect((result?.data as { ticket?: unknown }).ticket).toBeUndefined();
+
+    const entranceTicketId = (await entrance.json()).ticketId;
+    expect(createTicketRepository(db).findById(entranceTicketId)?.status).toBe('OPEN');
   });
 
   // See docs/plans/2026-11-23-exit-no-ticket-discard-plan.md and master
