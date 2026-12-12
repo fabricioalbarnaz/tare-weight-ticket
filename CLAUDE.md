@@ -634,6 +634,44 @@ rebuilding. Post-deploy: container healthy, ticket count unchanged
 (1389 / last id 1394), `plates` 2208 rows (startup seed applied), both
 siren flags still `true`, no errors in startup logs.
 
+**Minimum ticket duration between entry and exit (2026-12-10):** an exit
+reading is now discarded outright — before the scale is ever read, exactly
+like the existing `checkNoResolvableExitCandidate` gate — if it would close
+a ticket less than `MIN_TICKET_DURATION_MS` (default 2 minutes) after that
+ticket's `entryAt`. Applies to every exit path that reuses a real,
+previously-recorded `entryAt`: the exact `OPEN`-ticket match, the exit
+re-weigh correction, and the `OPEN`-ticket plate-misread deduction close —
+all at the user's explicit request. Deliberately excludes both
+internal-truck tare paths (exact-tare exit and tare-by-deduction exit),
+which open and close a ticket in the same transaction with no real elapsed
+time to check, and is automatic-flow-only — the Admin UI's manual
+entry/exit edits are unaffected, since they already require a mandatory
+reason note. Implementation shares one cascade: `session-service.ts`'s
+pre-existing `hasResolvableExitCandidate` cascade (exact tare → exact
+`OPEN` ticket → re-weigh → tare-deduction → `OPEN`-ticket-deduction) was
+extracted into an internal `resolveExitCandidate` helper, reused by both
+`hasResolvableExitCandidate` itself and the new
+`findExitCandidateEntryAtForMinDuration` (returns the candidate's `entryAt`,
+or `null` when the candidate is a tare path or there is none), so the
+priority order is defined in exactly one place. `camera/routes.ts` gained a
+new pre-capture gate, `checkTooSoonAfterEntry`, run right after
+`checkNoResolvableExitCandidate`. `BuildAppOptions` gained an optional
+`ticketConfig` override (bypassing env-var parsing, which requires a
+positive integer) — used by `camera/routes.test.ts`'s and
+`admin/weighing-stream.test.ts`'s existing test fixtures, which post an
+entrance then an exit milliseconds apart (real wall-clock time) and would
+otherwise be discarded by the new production default; the new gate's own
+tests build a separate app instance with a realistic non-zero value
+instead. See docs/plans/2026-12-10-min-ticket-duration-plan.md (now
+deleted, per the development-workflow rule below) for the planning
+discussion. Verified via the Alpine container: `lint`/`typecheck`/`build`
+clean across all workspaces; `core-service` test suite passed with the same
+pre-existing container-load `beforeEach`/`createDb` hook-timeout flakes
+documented above (confirmed unrelated to this feature by re-running each
+affected file/test in isolation — every test this feature touched or added
+passed). **Not yet committed, pushed, or deployed to any production
+install** — the user handles commits themselves.
+
 `npm run lint`, `npm run typecheck`, `npm run test`, and `npm run build` all
 passed from the repo root as of the last phases merged; re-verify rather
 than trusting this note once new work lands.

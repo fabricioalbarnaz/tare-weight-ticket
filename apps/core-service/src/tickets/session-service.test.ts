@@ -2,7 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createDb, type Db } from '../db/client.js';
 import { ticketAuditLog, rawEvents } from '../db/schema.js';
@@ -27,6 +27,7 @@ beforeEach(() => {
   service = createSessionService(repo, truckRepo, {
     reweighWindowMs: 2 * 60 * 60 * 1000,
     plateDeductionWindowMs: 24 * 60 * 60 * 1000,
+    minTicketDurationMs: 2 * 60 * 1000,
   });
 });
 
@@ -60,6 +61,16 @@ function auditLogPayloadsFor(ticketId: number): Array<{ action: string; payload:
 
 function rawEventCount(): number {
   return db.select().from(rawEvents).all().length;
+}
+
+/** Raw events with no linked ticket (discarded readings) for a given source. */
+function unlinkedRawEventsOf(source: string): Array<Record<string, unknown>> {
+  return db
+    .select()
+    .from(rawEvents)
+    .where(and(isNull(rawEvents.linkedTicketId), eq(rawEvents.source, source)))
+    .all()
+    .map((row) => JSON.parse(row.rawPayload) as Record<string, unknown>);
 }
 
 function scaleRawEventsFor(ticketId: number): Array<Record<string, unknown>> {
@@ -171,7 +182,7 @@ describe('SessionService — entrance', () => {
     expect(repo.findById(second.ticket.id)?.status).toBe('CLOSED');
   });
 
-  it('flags entry_capture_failed and stores a null weight on a scale timeout', () => {
+  it('discards the reading and opens no ticket on a scale timeout (no valid weight)', () => {
     const result = service.handleEntranceReading({
       rawPlate: 'TIME0001',
       cameraId: 'cam-entrance-1',
@@ -179,12 +190,22 @@ describe('SessionService — entrance', () => {
       weighingFinishedAt: new Date(),
       weightKg: null,
       weightCaptureFailed: true,
+      failureReason: 'stability_timeout',
     });
 
-    if (result.kind !== 'ticket_opened') throw new Error('unreachable');
-    expect(result.ticket.entryWeightKg).toBeNull();
-    expect(result.ticket.entryCaptureFailed).toBe(true);
-    expect(auditActionsFor(result.ticket.id)).toEqual(['entry_capture_failed']);
+    expect(result).toEqual({ kind: 'reading_weight_capture_failed' });
+    expect(repo.findOpenByPlate('TIME0001')).toBeUndefined();
+    expect(unlinkedRawEventsOf('camera_entrance')).toEqual([
+      expect.objectContaining({ rawPlate: 'TIME0001', discarded: 'weight_capture_failed' }),
+    ]);
+    expect(unlinkedRawEventsOf('scale')).toEqual([
+      expect.objectContaining({
+        direction: 'entrance',
+        weightCaptureFailed: true,
+        failureReason: 'stability_timeout',
+        discarded: 'weight_capture_failed',
+      }),
+    ]);
   });
 
   it('creates no ticket and logs a raw event when the plate is unreadable', () => {
@@ -219,7 +240,7 @@ describe('SessionService — entrance', () => {
     ]);
   });
 
-  it('records the failure reason in the scale raw event on an entrance scale timeout', () => {
+  it('records the failure reason in the discarded scale raw event on an entrance scale timeout', () => {
     const result = service.handleEntranceReading({
       rawPlate: 'SCALE002',
       cameraId: 'cam-entrance-1',
@@ -230,9 +251,9 @@ describe('SessionService — entrance', () => {
       failureReason: 'stability_timeout',
       waitedMs: 15000,
     });
-    if (result.kind !== 'ticket_opened') throw new Error('unreachable');
+    expect(result).toEqual({ kind: 'reading_weight_capture_failed' });
 
-    const scaleEvents = scaleRawEventsFor(result.ticket.id);
+    const scaleEvents = unlinkedRawEventsOf('scale');
     expect(scaleEvents).toEqual([
       {
         direction: 'entrance',
@@ -240,6 +261,7 @@ describe('SessionService — entrance', () => {
         weightCaptureFailed: true,
         failureReason: 'stability_timeout',
         waitedMs: 15000,
+        discarded: 'weight_capture_failed',
       },
     ]);
   });
@@ -260,26 +282,6 @@ describe('SessionService — entrance', () => {
       {
         action: 'entry_captured',
         payload: { weightKg: 20000, cameraId: 'cam-entrance-1', attemptsUsed: 2 },
-      },
-    ]);
-  });
-
-  it('records attemptsUsed in the audit log payload on an entrance capture failure', () => {
-    const result = service.handleEntranceReading({
-      rawPlate: 'ATMP0002',
-      cameraId: 'cam-entrance-1',
-      timestamp: new Date(),
-      weighingFinishedAt: new Date(),
-      weightKg: null,
-      weightCaptureFailed: true,
-      attemptsUsed: 3,
-    });
-    if (result.kind !== 'ticket_opened') throw new Error('unreachable');
-
-    expect(auditLogPayloadsFor(result.ticket.id)).toEqual([
-      {
-        action: 'entry_capture_failed',
-        payload: { weightKg: null, cameraId: 'cam-entrance-1', attemptsUsed: 3 },
       },
     ]);
   });
@@ -484,7 +486,7 @@ describe('SessionService — exit', () => {
       expect(original?.reweighedByTicketId).toBeNull();
     });
 
-    it('never re-weighs off a failed capture (falls through to anomaly instead)', () => {
+    it('discards a failed capture instead of re-weighing (or flagging anything)', () => {
       const entrance = service.handleEntranceReading({
         rawPlate: 'RWG0003',
         cameraId: 'cam-entrance-1',
@@ -514,7 +516,8 @@ describe('SessionService — exit', () => {
         weightCaptureFailed: true,
       });
 
-      expect(failedReweigh.kind).toBe('anomaly_flagged');
+      expect(failedReweigh).toEqual({ kind: 'reading_weight_capture_failed' });
+      expect(repo.findById(firstExit.ticket.id)?.reweighedByTicketId).toBeNull();
     });
 
     it('chains re-weighs: a second re-weigh picks the most recent (the first re-weigh), not the original', () => {
@@ -741,8 +744,8 @@ describe('SessionService — exit', () => {
       expect(exit.kind).toBe('anomaly_flagged');
     });
 
-    it('never deduces a match from a failed capture (falls through to ANOMALY instead)', () => {
-      service.handleEntranceReading({
+    it('never deduces a match from a failed capture (discards the reading instead)', () => {
+      const entrance = service.handleEntranceReading({
         rawPlate: 'PDC0004',
         cameraId: 'cam-entrance-1',
         timestamp: new Date('2026-01-01T08:00:00Z'),
@@ -750,6 +753,7 @@ describe('SessionService — exit', () => {
         weightKg: 68120,
         weightCaptureFailed: false,
       });
+      if (entrance.kind !== 'ticket_opened') throw new Error('unreachable');
 
       const exit = service.handleExitReading({
         rawPlate: 'PDC9004',
@@ -765,7 +769,8 @@ describe('SessionService — exit', () => {
         weightCaptureFailed: true,
       });
 
-      expect(exit.kind).toBe('anomaly_flagged');
+      expect(exit).toEqual({ kind: 'reading_weight_capture_failed' });
+      expect(repo.findById(entrance.ticket.id)?.status).toBe('OPEN');
     });
 
     it('falls through to ANOMALY when there is no plateCharBelieve data (predates the confidence feature)', () => {
@@ -791,7 +796,7 @@ describe('SessionService — exit', () => {
     });
   });
 
-  it('leaves the ticket OPEN (never closes without a captured weight) on an exit scale timeout', () => {
+  it('discards the reading and leaves the ticket OPEN, untouched, on an exit scale timeout', () => {
     const entrance = service.handleEntranceReading({
       rawPlate: 'EXITFAIL',
       cameraId: 'cam-entrance-1',
@@ -811,15 +816,16 @@ describe('SessionService — exit', () => {
       weightCaptureFailed: true,
     });
 
-    if (exit.kind !== 'exit_capture_pending') throw new Error('unreachable');
-    expect(exit.ticket.status).toBe('OPEN');
-    expect(exit.ticket.exitCaptureFailed).toBe(false);
-    expect(exit.ticket.exitWeightKg).toBeNull();
-    expect(exit.ticket.netWeightKg).toBeNull();
-    expect(auditActionsFor(exit.ticket.id)).toEqual(['entry_captured', 'exit_capture_failed']);
+    expect(exit).toEqual({ kind: 'reading_weight_capture_failed' });
+    const ticket = repo.findById(entrance.ticket.id);
+    expect(ticket?.status).toBe('OPEN');
+    expect(ticket?.exitCaptureFailed).toBe(false);
+    expect(ticket?.exitWeightKg).toBeNull();
+    expect(ticket?.netWeightKg).toBeNull();
+    expect(auditActionsFor(entrance.ticket.id)).toEqual(['entry_captured']);
   });
 
-  it('closes a ticket that previously had a pending exit capture once a later exit read succeeds', () => {
+  it('closes a ticket normally on a later exit read, after an earlier exit read was discarded for a failed capture', () => {
     const entrance = service.handleEntranceReading({
       rawPlate: 'RETRYOK1',
       cameraId: 'cam-entrance-1',
@@ -838,7 +844,7 @@ describe('SessionService — exit', () => {
       weightKg: null,
       weightCaptureFailed: true,
     });
-    if (failedExit.kind !== 'exit_capture_pending') throw new Error('unreachable');
+    expect(failedExit).toEqual({ kind: 'reading_weight_capture_failed' });
 
     const retriedExit = service.handleExitReading({
       rawPlate: 'RETRYOK1',
@@ -898,7 +904,7 @@ describe('SessionService — exit', () => {
     ]);
   });
 
-  it('records the failure reason in the scale raw event on an exit scale timeout', () => {
+  it('records the failure reason in the discarded scale raw event on an exit scale timeout', () => {
     const entrance = service.handleEntranceReading({
       rawPlate: 'SCALE004',
       cameraId: 'cam-entrance-1',
@@ -919,9 +925,9 @@ describe('SessionService — exit', () => {
       failureReason: 'socket_error',
       waitedMs: 500,
     });
-    if (exit.kind !== 'exit_capture_pending') throw new Error('unreachable');
+    expect(exit).toEqual({ kind: 'reading_weight_capture_failed' });
 
-    const scaleEvents = scaleRawEventsFor(exit.ticket.id).filter((e) => e.direction === 'exit');
+    const scaleEvents = unlinkedRawEventsOf('scale').filter((e) => e.direction === 'exit');
     expect(scaleEvents).toEqual([
       {
         direction: 'exit',
@@ -929,6 +935,7 @@ describe('SessionService — exit', () => {
         weightCaptureFailed: true,
         failureReason: 'socket_error',
         waitedMs: 500,
+        discarded: 'weight_capture_failed',
       },
     ]);
   });
@@ -975,37 +982,6 @@ describe('SessionService — exit', () => {
       {
         action: 'exit_captured',
         payload: { weightKg: 8000, cameraId: 'cam-exit-1', attemptsUsed: 3 },
-      },
-    ]);
-  });
-
-  it('records attemptsUsed in the audit log payload on an exit capture failure (pending exit)', () => {
-    const entrance = service.handleEntranceReading({
-      rawPlate: 'ATMP0005',
-      cameraId: 'cam-entrance-1',
-      timestamp: new Date(),
-      weighingFinishedAt: new Date(),
-      weightKg: 15000,
-      weightCaptureFailed: false,
-    });
-    if (entrance.kind !== 'ticket_opened') throw new Error('unreachable');
-
-    const exit = service.handleExitReading({
-      rawPlate: 'ATMP0005',
-      cameraId: 'cam-exit-1',
-      timestamp: new Date(),
-      weighingFinishedAt: new Date(),
-      weightKg: null,
-      weightCaptureFailed: true,
-      attemptsUsed: 3,
-    });
-    if (exit.kind !== 'exit_capture_pending') throw new Error('unreachable');
-
-    expect(auditLogPayloadsFor(exit.ticket.id)).toEqual([
-      expect.anything(),
-      {
-        action: 'exit_capture_failed',
-        payload: { weightKg: null, cameraId: 'cam-exit-1', attemptsUsed: 3 },
       },
     ]);
   });
@@ -1144,6 +1120,103 @@ describe('hasResolvableExitCandidate (master plan §5/§11)', () => {
   });
 });
 
+// See docs/plans/2026-12-10-min-ticket-duration-plan.md and master plan §5/§11.
+describe('findExitCandidateEntryAtForMinDuration (master plan §5/§11)', () => {
+  it('returns null for an empty/unreadable plate', () => {
+    expect(
+      service.findExitCandidateEntryAtForMinDuration('', undefined, new Date('2026-01-01T09:00:00Z')),
+    ).toBeNull();
+  });
+
+  it('returns null when there is no candidate at all', () => {
+    expect(
+      service.findExitCandidateEntryAtForMinDuration('FEC0000', undefined, new Date('2026-01-01T09:00:00Z')),
+    ).toBeNull();
+  });
+
+  it("returns the exact OPEN ticket's own entryAt", () => {
+    const entrance = service.handleEntranceReading({
+      rawPlate: 'FEC0001',
+      cameraId: 'cam-entrance-1',
+      timestamp: new Date('2026-01-01T08:00:00Z'),
+      weighingFinishedAt: new Date('2026-01-01T08:00:00Z'),
+      weightKg: 20000,
+      weightCaptureFailed: false,
+    });
+    if (entrance.kind !== 'ticket_opened') throw new Error('unreachable');
+
+    expect(
+      service.findExitCandidateEntryAtForMinDuration('FEC0001', undefined, new Date('2026-01-01T09:00:00Z')),
+    ).toEqual(new Date('2026-01-01T08:00:00Z'));
+  });
+
+  it("returns the re-weigh candidate's original entryAt, not its exitAt", () => {
+    service.handleEntranceReading({
+      rawPlate: 'FEC0002',
+      cameraId: 'cam-entrance-1',
+      timestamp: new Date('2026-01-01T08:00:00Z'),
+      weighingFinishedAt: new Date('2026-01-01T08:00:00Z'),
+      weightKg: 20000,
+      weightCaptureFailed: false,
+    });
+    const firstExit = service.handleExitReading({
+      rawPlate: 'FEC0002',
+      cameraId: 'cam-exit-1',
+      timestamp: new Date('2026-01-01T08:30:00Z'),
+      weighingFinishedAt: new Date('2026-01-01T08:30:00Z'),
+      weightKg: 19500,
+      weightCaptureFailed: false,
+    });
+    if (firstExit.kind !== 'ticket_closed') throw new Error('unreachable');
+
+    // 30 minutes after the close — within the default 2h re-weigh window,
+    // and no OPEN ticket exists any more.
+    expect(
+      service.findExitCandidateEntryAtForMinDuration('FEC0002', undefined, new Date('2026-01-01T09:00:00Z')),
+    ).toEqual(new Date('2026-01-01T08:00:00Z'));
+  });
+
+  it("returns the deduction-matched OPEN ticket's entryAt", () => {
+    const entrance = service.handleEntranceReading({
+      rawPlate: 'FEC0003',
+      cameraId: 'cam-entrance-1',
+      timestamp: new Date('2026-01-01T08:00:00Z'),
+      weighingFinishedAt: new Date('2026-01-01T08:00:00Z'),
+      weightKg: 68120,
+      weightCaptureFailed: false,
+    });
+    if (entrance.kind !== 'ticket_opened') throw new Error('unreachable');
+
+    const readQuality = { readPlate: 'FEC9003', confidenceLevel: 96, plateCharBelieve: [99, 99, 99, 60, 99, 99, 99] };
+    expect(
+      service.findExitCandidateEntryAtForMinDuration('FEC9003', readQuality, new Date('2026-01-01T09:00:00Z')),
+    ).toEqual(new Date('2026-01-01T08:00:00Z'));
+  });
+
+  it('returns null for an exact active internal-truck tare', () => {
+    const truck = truckRepo.createTruck({ plate: 'FEC0004', label: 'Test truck' });
+    const conjunto = truckRepo.createConjunto({ name: 'Conjunto FEC0004' });
+    const assignment = truckRepo.assignConjuntoToTruck({ truckId: truck.id, conjuntoId: conjunto.id, tareWeightKg: 9000 });
+    truckRepo.activateTruckConjunto(assignment.id);
+
+    expect(
+      service.findExitCandidateEntryAtForMinDuration('FEC0004', undefined, new Date('2026-01-01T09:00:00Z')),
+    ).toBeNull();
+  });
+
+  it('returns null for an active internal-truck tare found by plate-misread deduction', () => {
+    const truck = truckRepo.createTruck({ plate: 'FEC0005', label: 'Test truck' });
+    const conjunto = truckRepo.createConjunto({ name: 'Conjunto FEC0005' });
+    const assignment = truckRepo.assignConjuntoToTruck({ truckId: truck.id, conjuntoId: conjunto.id, tareWeightKg: 9000 });
+    truckRepo.activateTruckConjunto(assignment.id);
+
+    const readQuality = { readPlate: 'FEC9005', confidenceLevel: 96, plateCharBelieve: [99, 99, 99, 60, 99, 99, 99] };
+    expect(
+      service.findExitCandidateEntryAtForMinDuration('FEC9005', readQuality, new Date('2026-01-01T09:00:00Z')),
+    ).toBeNull();
+  });
+});
+
 describe('SessionService — internal trucks (pre-registered tare)', () => {
   function registerTruckWithActiveTare(plate: string, tareWeightKg: number): void {
     const truck = truckRepo.createTruck({ plate, label: 'Test truck' });
@@ -1204,7 +1277,7 @@ describe('SessionService — internal trucks (pre-registered tare)', () => {
     ]);
   });
 
-  it('still closes via tare when the real leg scale capture fails, leaving net weight null', () => {
+  it('discards the reading instead of closing via tare when the real (entrance) leg scale capture fails', () => {
     registerTruckWithActiveTare('INT0003', 9000);
 
     const result = service.handleEntranceReading({
@@ -1216,16 +1289,24 @@ describe('SessionService — internal trucks (pre-registered tare)', () => {
       weightCaptureFailed: true,
     });
 
-    expect(result.kind).toBe('ticket_closed_via_tare');
-    if (result.kind !== 'ticket_closed_via_tare') throw new Error('unreachable');
-    expect(result.ticket.entryWeightKg).toBeNull();
-    expect(result.ticket.entryCaptureFailed).toBe(true);
-    expect(result.ticket.exitWeightKg).toBe(9000);
-    expect(result.ticket.netWeightKg).toBeNull();
-    expect(auditActionsFor(result.ticket.id)).toEqual([
-      'entry_capture_failed',
-      'internal_truck_exit_via_tare',
-    ]);
+    expect(result).toEqual({ kind: 'reading_weight_capture_failed' });
+    expect(repo.findOpenByPlate('INT0003')).toBeUndefined();
+  });
+
+  it('discards the reading instead of closing via tare when the real (exit) leg scale capture fails', () => {
+    registerTruckWithActiveTare('INT0007', 9000);
+
+    const result = service.handleExitReading({
+      rawPlate: 'INT0007',
+      cameraId: 'cam-exit-1',
+      timestamp: new Date(),
+      weighingFinishedAt: new Date(),
+      weightKg: null,
+      weightCaptureFailed: true,
+    });
+
+    expect(result).toEqual({ kind: 'reading_weight_capture_failed' });
+    expect(repo.findOpenByPlate('INT0007')).toBeUndefined();
   });
 
   it('falls through to the normal external-truck flow when the internal truck has no active conjunto', () => {

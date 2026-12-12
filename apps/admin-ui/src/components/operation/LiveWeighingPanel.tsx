@@ -36,6 +36,7 @@ function isAlert(event: WeighingResultEvent): boolean {
   if (event.outcome === 'plate_unreadable') return true;
   if (event.outcome === 'anomaly_flagged') return true;
   if (event.outcome === 'exit_capture_pending') return true;
+  if (event.outcome === 'reading_weight_capture_failed') return true;
   if (event.ticket && needsAttention(event.ticket)) return true;
   if (!event.ticket && event.weightCaptureFailed) return true;
   return false;
@@ -48,6 +49,11 @@ function alertMessage(event: WeighingResultEvent, t: (key: string, opts?: Record
   }
   if (event.outcome === 'anomaly_flagged') return t('operation.panel.alerts.anomaly', { plate });
   if (event.outcome === 'exit_capture_pending') return t('operation.panel.alerts.exitCaptureFailed', { plate });
+  if (event.outcome === 'reading_weight_capture_failed') {
+    return event.direction === 'exit'
+      ? t('operation.panel.alerts.exitCaptureFailed', { plate })
+      : t('operation.panel.alerts.entryCaptureFailed', { plate });
+  }
   if (!CLOSING_OUTCOMES.has(event.outcome) && event.weightCaptureFailed) {
     return t('operation.panel.alerts.entryCaptureFailed', { plate });
   }

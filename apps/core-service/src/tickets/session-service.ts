@@ -85,7 +85,9 @@ export type EntranceResult =
   | { kind: 'ticket_closed_via_tare'; ticket: Ticket }
   /** Same as `ticket_closed_via_tare`, but the truck was found by plate-misread deduction — no exact-plate active tare, but a single-character-different one's confidence confirmed the misread (master plan §5/§11 "Plate-misread deduction for internal trucks"). */
   | { kind: 'ticket_closed_via_tare_by_deduction'; ticket: Ticket; misreadPlate: string }
-  | { kind: 'plate_unreadable' };
+  | { kind: 'plate_unreadable' }
+  /** The scale never produced a valid weight (hardware timeout, or a reading below `SCALE_MIN_VALID_WEIGHT_KG`, which never counts as stable) — discarded outright, no ticket created. See docs/plans/2026-12-11-discard-on-weight-capture-failure-plan.md. */
+  | { kind: 'reading_weight_capture_failed' };
 
 export interface ExitReadingInput {
   rawPlate: string;
@@ -120,7 +122,9 @@ export type ExitResult =
   | { kind: 'ticket_closed_by_deduction'; ticket: Ticket; misreadPlate: string }
   /** Same idea as `ticket_closed_via_tare` on the entrance side, but for exit: no exact-plate active tare, but a single-character-different one's confidence confirmed the misread (master plan §5/§11 "Plate-misread deduction for internal trucks"). Gets its own kind here (unlike the exact-match tare-exit case, which reuses `ticket_closed`) so it's just as traceable as the entrance side. */
   | { kind: 'ticket_closed_via_tare_by_deduction'; ticket: Ticket; misreadPlate: string }
-  | { kind: 'plate_unreadable' };
+  | { kind: 'plate_unreadable' }
+  /** Same as `EntranceResult`'s `reading_weight_capture_failed` — see its doc comment. */
+  | { kind: 'reading_weight_capture_failed' };
 
 export interface SessionService {
   handleEntranceReading(input: EntranceReadingInput): EntranceResult;
@@ -147,6 +151,25 @@ export interface SessionService {
     readQuality: CameraReadQuality | undefined,
     now: Date,
   ): boolean;
+  /**
+   * The `entryAt` this exit reading would reuse if it closed a ticket right
+   * now, via whichever of the exact-`OPEN`-ticket, re-weigh, or
+   * `OPEN`-ticket-deduction paths `handleExitReading` would pick (same
+   * priority order) — or `null` when none of those three apply: no
+   * candidate at all, or the only candidate is one of the two
+   * internal-truck tare paths (exact tare or tare-deduction), which this
+   * check deliberately excludes — see master plan §5/§11 "Minimum ticket
+   * duration" and docs/plans/2026-12-10-min-ticket-duration-plan.md. Used
+   * by `camera/routes.ts`'s pre-capture "too soon after entry" gate. An
+   * unreliable/unreadable plate (normalizes to `''`) always returns
+   * `null` — not this check's concern, left to the existing
+   * `plate_unreadable` path.
+   */
+  findExitCandidateEntryAtForMinDuration(
+    rawPlate: string,
+    readQuality: CameraReadQuality | undefined,
+    now: Date,
+  ): Date | null;
 }
 
 /**
@@ -186,6 +209,24 @@ interface ResolvedActiveTare {
   /** Set only when `tare` was found by deduction rather than an exact plate match. */
   deduction?: ActiveTareDeduction;
 }
+
+/**
+ * Which path (if any) an exit reading for this plate would resolve to right
+ * now, mirroring `handleExitReading`'s own priority cascade (exact tare,
+ * exact `OPEN` ticket, re-weigh, tare-deduction, `OPEN`-ticket-deduction)
+ * without requiring a captured weight. The three ticket-reusing kinds carry
+ * the `entryAt` they'd reuse; the two tare kinds don't, since they create
+ * and close a ticket in the same transaction (see
+ * docs/plans/2026-12-10-min-ticket-duration-plan.md). `resolveExitCandidate`
+ * below is the single place this cascade is defined — both
+ * `hasResolvableExitCandidate` and `findExitCandidateEntryAtForMinDuration`
+ * are thin wrappers over it.
+ */
+type ExitCandidateResolution =
+  | { kind: 'none' }
+  | { kind: 'tare_exact' }
+  | { kind: 'tare_deduction' }
+  | { kind: 'open_ticket' | 'reweigh' | 'open_ticket_deduction'; entryAt: Date | null };
 
 export function createSessionService(
   repo: TicketRepository,
@@ -230,39 +271,62 @@ export function createSessionService(
     };
   }
 
+  // Mirrors handleExitReading's cascade below: exact tare, exact ticket,
+  // re-weigh, then both deductions (tare, then ticket). See
+  // ExitCandidateResolution's own comment.
+  function resolveExitCandidate(
+    plate: string,
+    readQuality: CameraReadQuality | undefined,
+    now: Date,
+  ): ExitCandidateResolution {
+    if (truckRepo.findActiveTareByPlate(plate)) return { kind: 'tare_exact' };
+
+    const openTicket = repo.findOpenByPlate(plate);
+    if (openTicket) return { kind: 'open_ticket', entryAt: openTicket.entryAt };
+
+    const reweighCandidate = repo.findMostRecentClosedTicketByPlate(plate);
+    if (
+      reweighCandidate?.exitAt != null &&
+      now.getTime() - reweighCandidate.exitAt.getTime() <= ticketConfig.reweighWindowMs
+    ) {
+      return { kind: 'reweigh', entryAt: reweighCandidate.entryAt };
+    }
+
+    const tareDeductionMatch = findPlateDeductionMatch(
+      withGroundTruthConfidence(truckRepo.listActiveTares()),
+      plate,
+      readQuality,
+    );
+    if (tareDeductionMatch) return { kind: 'tare_deduction' };
+
+    const deductionMatch = findPlateDeductionMatch(
+      withStoredEntryConfidence(
+        repo.findOpenTicketsEnteredAfter(new Date(now.getTime() - ticketConfig.plateDeductionWindowMs)),
+      ),
+      plate,
+      readQuality,
+    );
+    if (deductionMatch) return { kind: 'open_ticket_deduction', entryAt: deductionMatch.candidate.entryAt };
+
+    return { kind: 'none' };
+  }
+
   return {
     hasResolvableExitCandidate(rawPlate, readQuality, now) {
       const plate = normalizePlate(rawPlate);
       if (plate === '') return true;
+      return resolveExitCandidate(plate, readQuality, now).kind !== 'none';
+    },
 
-      // Mirrors handleExitReading's cascade below: exact tare, exact
-      // ticket, re-weigh, then both deductions (tare, then ticket).
-      if (truckRepo.findActiveTareByPlate(plate)) return true;
-      if (repo.findOpenByPlate(plate)) return true;
+    findExitCandidateEntryAtForMinDuration(rawPlate, readQuality, now) {
+      const plate = normalizePlate(rawPlate);
+      if (plate === '') return null;
 
-      const reweighCandidate = repo.findMostRecentClosedTicketByPlate(plate);
-      if (
-        reweighCandidate?.exitAt != null &&
-        now.getTime() - reweighCandidate.exitAt.getTime() <= ticketConfig.reweighWindowMs
-      ) {
-        return true;
+      const resolution = resolveExitCandidate(plate, readQuality, now);
+      if (resolution.kind === 'none' || resolution.kind === 'tare_exact' || resolution.kind === 'tare_deduction') {
+        return null;
       }
-
-      const tareDeductionMatch = findPlateDeductionMatch(
-        withGroundTruthConfidence(truckRepo.listActiveTares()),
-        plate,
-        readQuality,
-      );
-      if (tareDeductionMatch) return true;
-
-      const deductionMatch = findPlateDeductionMatch(
-        withStoredEntryConfidence(
-          repo.findOpenTicketsEnteredAfter(new Date(now.getTime() - ticketConfig.plateDeductionWindowMs)),
-        ),
-        plate,
-        readQuality,
-      );
-      return deductionMatch !== undefined;
+      return resolution.entryAt;
     },
 
     handleEntranceReading(input) {
@@ -273,6 +337,28 @@ export function createSessionService(
         return { kind: 'plate_unreadable' };
       }
 
+      // No valid weight (hardware timeout, or a reading below
+      // SCALE_MIN_VALID_WEIGHT_KG — see dgn-frame-parser.ts — which never
+      // settles as stable and surfaces the same way) — discard outright,
+      // before any tare/ticket lookup. No ticket is ever opened or closed
+      // for a reading that never produced a usable weight. See
+      // docs/plans/2026-12-11-discard-on-weight-capture-failure-plan.md.
+      if (input.weightCaptureFailed) {
+        repo.recordRawEvent('camera_entrance', {
+          ...cameraRawPayload(input, plate),
+          discarded: 'weight_capture_failed',
+        });
+        repo.recordRawEvent('scale', {
+          direction: 'entrance',
+          weightKg: input.weightKg,
+          weightCaptureFailed: true,
+          failureReason: input.failureReason,
+          waitedMs: input.waitedMs,
+          discarded: 'weight_capture_failed',
+        });
+        return { kind: 'reading_weight_capture_failed' };
+      }
+
       const resolvedTare = resolveActiveTare(plate, input.readQuality);
       if (resolvedTare) {
         return repo.transaction((): EntranceResult => {
@@ -281,7 +367,7 @@ export function createSessionService(
             entryAt: input.weighingFinishedAt,
             entryWeightKg: input.weightKg,
             entryCameraId: input.cameraId,
-            entryCaptureFailed: input.weightCaptureFailed,
+            entryCaptureFailed: false,
           });
           const ticket = repo.close(opened.id, {
             exitAt: input.weighingFinishedAt,
@@ -290,14 +376,11 @@ export function createSessionService(
             exitCaptureFailed: false,
           });
 
-          repo.appendAuditLog(
-            ticket.id,
-            'system',
-            input.weightCaptureFailed
-              ? TICKET_AUDIT_ACTIONS.ENTRY_CAPTURE_FAILED
-              : TICKET_AUDIT_ACTIONS.ENTRY_CAPTURED,
-            { weightKg: input.weightKg, cameraId: input.cameraId, attemptsUsed: input.attemptsUsed },
-          );
+          repo.appendAuditLog(ticket.id, 'system', TICKET_AUDIT_ACTIONS.ENTRY_CAPTURED, {
+            weightKg: input.weightKg,
+            cameraId: input.cameraId,
+            attemptsUsed: input.attemptsUsed,
+          });
           repo.appendAuditLog(
             ticket.id,
             'system',
@@ -318,7 +401,7 @@ export function createSessionService(
             {
               direction: 'entrance',
               weightKg: input.weightKg,
-              weightCaptureFailed: input.weightCaptureFailed,
+              weightCaptureFailed: false,
               failureReason: input.failureReason,
               waitedMs: input.waitedMs,
             },
@@ -332,21 +415,17 @@ export function createSessionService(
       }
 
       return repo.transaction((): EntranceResult => {
-        const action = input.weightCaptureFailed
-          ? TICKET_AUDIT_ACTIONS.ENTRY_CAPTURE_FAILED
-          : TICKET_AUDIT_ACTIONS.ENTRY_CAPTURED;
-
         const ticket = repo.create({
           plate,
           entryAt: input.weighingFinishedAt,
           entryWeightKg: input.weightKg,
           entryCameraId: input.cameraId,
-          entryCaptureFailed: input.weightCaptureFailed,
+          entryCaptureFailed: false,
           entryConfidenceLevel: input.readQuality?.confidenceLevel ?? null,
           entryPlateCharBelieve: input.readQuality?.plateCharBelieve ?? null,
         });
 
-        repo.appendAuditLog(ticket.id, 'system', action, {
+        repo.appendAuditLog(ticket.id, 'system', TICKET_AUDIT_ACTIONS.ENTRY_CAPTURED, {
           weightKg: input.weightKg,
           cameraId: input.cameraId,
           attemptsUsed: input.attemptsUsed,
@@ -361,7 +440,7 @@ export function createSessionService(
           {
             direction: 'entrance',
             weightKg: input.weightKg,
-            weightCaptureFailed: input.weightCaptureFailed,
+            weightCaptureFailed: false,
             failureReason: input.failureReason,
             waitedMs: input.waitedMs,
           },
@@ -380,6 +459,27 @@ export function createSessionService(
         return { kind: 'plate_unreadable' };
       }
 
+      // No valid weight — see the matching comment in handleEntranceReading.
+      // Discarded before any tare/ticket lookup: no ticket is opened,
+      // closed, or flagged ANOMALY for a reading that never produced a
+      // usable weight, regardless of what it would otherwise have matched.
+      // See docs/plans/2026-12-11-discard-on-weight-capture-failure-plan.md.
+      if (input.weightCaptureFailed) {
+        repo.recordRawEvent('camera_exit', {
+          ...cameraRawPayload(input, plate),
+          discarded: 'weight_capture_failed',
+        });
+        repo.recordRawEvent('scale', {
+          direction: 'exit',
+          weightKg: input.weightKg,
+          weightCaptureFailed: true,
+          failureReason: input.failureReason,
+          waitedMs: input.waitedMs,
+          discarded: 'weight_capture_failed',
+        });
+        return { kind: 'reading_weight_capture_failed' };
+      }
+
       // Exact tare match takes priority over everything else — resolved
       // outside the main transaction below, same as today. Resolution
       // order (changed 2026-11-24, see
@@ -389,7 +489,8 @@ export function createSessionService(
       // before either deduction (now far more permissive — a registered
       // plate is treated as 100% confidence) is attempted, so a loose
       // tare-deduction match can never steal a reading that has an exact,
-      // certain match elsewhere.
+      // certain match elsewhere. A failed capture is handled above, before
+      // any of this, so every branch below always has a real weight.
       const exactTare = truckRepo.findActiveTareByPlate(plate);
       if (exactTare) {
         return repo.transaction((): ExitResult => {
@@ -404,21 +505,18 @@ export function createSessionService(
             exitAt: input.weighingFinishedAt,
             exitWeightKg: input.weightKg,
             exitCameraId: input.cameraId,
-            exitCaptureFailed: input.weightCaptureFailed,
+            exitCaptureFailed: false,
           });
 
           repo.appendAuditLog(ticket.id, 'system', TICKET_AUDIT_ACTIONS.ENTRY_VIA_TARE, {
             truckConjuntoId: exactTare.truckConjuntoId,
             tareWeightKg: exactTare.tareWeightKg,
           });
-          repo.appendAuditLog(
-            ticket.id,
-            'system',
-            input.weightCaptureFailed
-              ? TICKET_AUDIT_ACTIONS.EXIT_CAPTURE_FAILED
-              : TICKET_AUDIT_ACTIONS.EXIT_CAPTURED,
-            { weightKg: input.weightKg, cameraId: input.cameraId, attemptsUsed: input.attemptsUsed },
-          );
+          repo.appendAuditLog(ticket.id, 'system', TICKET_AUDIT_ACTIONS.EXIT_CAPTURED, {
+            weightKg: input.weightKg,
+            cameraId: input.cameraId,
+            attemptsUsed: input.attemptsUsed,
+          });
           repo.recordRawEvent(
             'camera_exit',
             cameraRawPayload(input, plate),
@@ -429,7 +527,7 @@ export function createSessionService(
             {
               direction: 'exit',
               weightKg: input.weightKg,
-              weightCaptureFailed: input.weightCaptureFailed,
+              weightCaptureFailed: false,
               failureReason: input.failureReason,
               waitedMs: input.waitedMs,
             },
@@ -444,36 +542,6 @@ export function createSessionService(
         const existing = repo.findOpenByPlate(plate);
 
         if (existing) {
-          // A failed capture never closes the ticket — there's no way to
-          // re-weigh a truck once it has left the scale, so the ticket
-          // stays OPEN, waiting for either a later successful exit read
-          // (camera re-trigger) or a manual admin correction (which already
-          // closes an OPEN ticket via PATCH /tickets/:id/exit, unchanged).
-          if (input.weightCaptureFailed) {
-            repo.appendAuditLog(existing.id, 'system', TICKET_AUDIT_ACTIONS.EXIT_CAPTURE_FAILED, {
-              weightKg: input.weightKg,
-              cameraId: input.cameraId,
-              attemptsUsed: input.attemptsUsed,
-            });
-            repo.recordRawEvent(
-              'camera_exit',
-              cameraRawPayload(input, plate),
-              existing.id,
-            );
-            repo.recordRawEvent(
-              'scale',
-              {
-                direction: 'exit',
-                weightKg: input.weightKg,
-                weightCaptureFailed: input.weightCaptureFailed,
-                failureReason: input.failureReason,
-                waitedMs: input.waitedMs,
-              },
-              existing.id,
-            );
-            return { kind: 'exit_capture_pending', ticket: existing };
-          }
-
           const ticket = repo.close(existing.id, {
             exitAt: input.weighingFinishedAt,
             exitWeightKg: input.weightKg,
@@ -502,13 +570,8 @@ export function createSessionService(
 
         // Re-weigh correction (master plan §5/§11): the truck re-entered
         // through another gate (no new entrance weighing, so no OPEN
-        // ticket exists) and only needs its exit corrected. A failed
-        // capture never qualifies — there's no new weight to reuse, so it
-        // falls through to the ANOMALY path below like any other
-        // unmatched exit.
-        const reweighCandidate = input.weightCaptureFailed
-          ? undefined
-          : repo.findMostRecentClosedTicketByPlate(plate);
+        // ticket exists) and only needs its exit corrected.
+        const reweighCandidate = repo.findMostRecentClosedTicketByPlate(plate);
         const withinReweighWindow =
           reweighCandidate?.exitAt != null &&
           input.weighingFinishedAt.getTime() - reweighCandidate.exitAt.getTime() <= ticketConfig.reweighWindowMs;
@@ -558,14 +621,15 @@ export function createSessionService(
         // Tare-plate-deduction (master plan §5/§11, moved here 2026-11-24
         // so both exact checks and re-weigh always take priority — see
         // docs/plans/2026-11-24-bidirectional-plate-deduction-plan.md):
-        // still no exact match for anything. A failed capture never
-        // qualifies, same precedent as every branch below. The registered
-        // plate is ground truth (`withGroundTruthConfidence`), so the
-        // match's `winner`/`correctedPlate` are ignored — `tare.plate` is
-        // always what's used, never auto-corrected.
-        const tareDeductionMatch = input.weightCaptureFailed
-          ? undefined
-          : findPlateDeductionMatch(withGroundTruthConfidence(truckRepo.listActiveTares()), plate, input.readQuality);
+        // still no exact match for anything. The registered plate is
+        // ground truth (`withGroundTruthConfidence`), so the match's
+        // `winner`/`correctedPlate` are ignored — `tare.plate` is always
+        // what's used, never auto-corrected.
+        const tareDeductionMatch = findPlateDeductionMatch(
+          withGroundTruthConfidence(truckRepo.listActiveTares()),
+          plate,
+          input.readQuality,
+        );
 
         if (tareDeductionMatch) {
           const tare = tareDeductionMatch.candidate;
@@ -614,26 +678,22 @@ export function createSessionService(
         }
 
         // OPEN-ticket plate-misread deduction close (master plan §5/§11):
-        // still no match for anything above. A failed capture never
-        // qualifies (nothing new to attribute), same precedent as the
-        // branches above. Otherwise, check OPEN tickets opened within the
-        // configured window for a single-character-different plate —
-        // either side's own confidence (or plate format) can be the
-        // misread one now, see
+        // still no match for anything above. Check OPEN tickets opened
+        // within the configured window for a single-character-different
+        // plate — either side's own confidence (or plate format) can be
+        // the misread one now, see
         // docs/plans/2026-11-24-bidirectional-plate-deduction-plan.md
         // (supersedes the original single-sided
         // docs/plans/2026-11-18-plate-misread-deduction-plan.md rule).
-        const deductionMatch = input.weightCaptureFailed
-          ? undefined
-          : findPlateDeductionMatch(
-              withStoredEntryConfidence(
-                repo.findOpenTicketsEnteredAfter(
-                  new Date(input.weighingFinishedAt.getTime() - ticketConfig.plateDeductionWindowMs),
-                ),
-              ),
-              plate,
-              input.readQuality,
-            );
+        const deductionMatch = findPlateDeductionMatch(
+          withStoredEntryConfidence(
+            repo.findOpenTicketsEnteredAfter(
+              new Date(input.weighingFinishedAt.getTime() - ticketConfig.plateDeductionWindowMs),
+            ),
+          ),
+          plate,
+          input.readQuality,
+        );
 
         if (deductionMatch) {
           const ticket = repo.close(deductionMatch.candidate.id, {
@@ -673,12 +733,17 @@ export function createSessionService(
           return { kind: 'ticket_closed_by_deduction', ticket, misreadPlate: plate };
         }
 
+        // Only reachable now via a race between the pre-capture
+        // `hasResolvableExitCandidate` check and this post-capture
+        // re-evaluation (e.g. an admin correction landing in between) —
+        // every capture-failure case is discarded above before reaching
+        // here. See docs/plans/2026-12-11-discard-on-weight-capture-failure-plan.md.
         const ticket = repo.flagAnomaly({
           plate,
           exitAt: input.weighingFinishedAt,
           exitWeightKg: input.weightKg,
           exitCameraId: input.cameraId,
-          exitCaptureFailed: input.weightCaptureFailed,
+          exitCaptureFailed: false,
         });
         repo.appendAuditLog(ticket.id, 'system', TICKET_AUDIT_ACTIONS.ANOMALY_FLAGGED, {
           weightKg: input.weightKg,
@@ -695,7 +760,7 @@ export function createSessionService(
           {
             direction: 'exit',
             weightKg: input.weightKg,
-            weightCaptureFailed: input.weightCaptureFailed,
+            weightCaptureFailed: false,
             failureReason: input.failureReason,
             waitedMs: input.waitedMs,
           },

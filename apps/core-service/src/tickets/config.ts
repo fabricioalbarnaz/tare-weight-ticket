@@ -19,6 +19,15 @@ export interface TicketConfig {
    * §5/§11.
    */
   plateDeductionWindowMs: number;
+  /**
+   * How soon after a ticket's `entryAt` an exit reading may close it. An
+   * exit that would close a ticket sooner than this is discarded outright
+   * instead (no scale capture) — see
+   * docs/plans/2026-12-10-min-ticket-duration-plan.md and master plan
+   * §5/§11. Does not apply to either internal-truck tare path, which open
+   * and close a ticket in the same transaction.
+   */
+  minTicketDurationMs: number;
 }
 
 export function loadTicketConfig(env: NodeJS.ProcessEnv = process.env): TicketConfig {
@@ -29,5 +38,6 @@ export function loadTicketConfig(env: NodeJS.ProcessEnv = process.env): TicketCo
       env.PLATE_DEDUCTION_WINDOW_MS,
       24 * 60 * 60 * 1000,
     ),
+    minTicketDurationMs: parsePositiveInt('MIN_TICKET_DURATION_MS', env.MIN_TICKET_DURATION_MS, 2 * 60 * 1000),
   };
 }

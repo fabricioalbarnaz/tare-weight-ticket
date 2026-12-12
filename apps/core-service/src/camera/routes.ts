@@ -36,6 +36,8 @@ export interface CameraRoutesOptions {
   getMostRecentExitAtByPlate: (plate: string) => Date | null;
   /** How long after a reading for a given plate/direction to discard a further reading for that same plate/direction. */
   duplicatePlateDebounceMs: number;
+  /** How soon after a ticket's entryAt an exit reading may close it — see `checkTooSoonAfterEntry`. */
+  minTicketDurationMs: number;
   recordRawEvent: (source: RawEventSource, rawPayload: unknown) => void;
   /** Narrates each reading for the Admin UI's live weighing panel — see docs/plans/2026-11-05-operator-live-weighing-panel.md. */
   weighingEvents: WeighingEvents;
@@ -364,6 +366,54 @@ function checkNoResolvableExitCandidate(
   return true;
 }
 
+/**
+ * Discards an exit reading that would close a ticket less than
+ * `minTicketDurationMs` after its `entryAt` — see master plan §5/§11
+ * "Minimum ticket duration" and
+ * docs/plans/2026-12-10-min-ticket-duration-plan.md. Checked *before* the
+ * scale capture starts, same as `checkNoResolvableExitCandidate` — a truck
+ * is never weighed for a reading this rule is going to reject anyway. Uses
+ * `SessionService.findExitCandidateEntryAtForMinDuration`, which mirrors
+ * `handleExitReading`'s own cascade and deliberately returns `null` (never
+ * discarded here) for an unreadable plate or for a reading that would only
+ * resolve via one of the two internal-truck tare paths — those create and
+ * close a ticket in the same transaction, so there's no real elapsed time
+ * to check. Returns true (and has already replied) when the reading was
+ * discarded.
+ */
+function checkTooSoonAfterEntry(
+  options: CameraRoutesOptions,
+  request: FastifyRequest,
+  reply: FastifyReply,
+  event: NormalizedCameraEvent,
+  triggeredAt: Date,
+): boolean {
+  const entryAt = options.sessionService.findExitCandidateEntryAtForMinDuration(
+    event.rawPlate,
+    event.readQuality,
+    triggeredAt,
+  );
+  if (entryAt === null) return false;
+
+  const msSinceEntry = triggeredAt.getTime() - entryAt.getTime();
+  if (msSinceEntry >= options.minTicketDurationMs) return false;
+
+  request.log.warn(
+    { plate: event.rawPlate, cameraId: event.cameraId, msSinceEntry },
+    `camera: exit reading discarded — received ${msSinceEntry}ms after the matching ticket's entry, under the minimum ticket duration (see docs/plans/2026-12-10-min-ticket-duration-plan.md)`,
+  );
+  options.recordRawEvent('camera_exit', {
+    rawPlate: event.rawPlate,
+    cameraId: event.cameraId,
+    triggeredAt,
+    discarded: 'too_soon_after_entry',
+    msSinceEntry,
+    ...event.readQuality,
+  });
+  reply.send({ kind: 'reading_too_soon_after_entry' });
+  return true;
+}
+
 export function registerCameraRoutes(app: FastifyInstance, options: CameraRoutesOptions): void {
   app.post('/webhooks/camera/entrance', async (request, reply) => {
     // Captured before the scale wait — only used for the post-release
@@ -488,6 +538,7 @@ export function registerCameraRoutes(app: FastifyInstance, options: CameraRoutes
     if (checkPostReleaseDebounce(options, request, reply, 'exit', event, triggeredAt)) return;
     if (checkDuplicatePlateRead(options, request, reply, 'exit', event, triggeredAt)) return;
     if (checkNoResolvableExitCandidate(options, request, reply, event, triggeredAt)) return;
+    if (checkTooSoonAfterEntry(options, request, reply, event, triggeredAt)) return;
 
     options.weighingEvents.emitPlateReceived({ direction: 'exit', rawPlate: event.rawPlate });
 

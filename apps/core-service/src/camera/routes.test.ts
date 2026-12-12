@@ -97,6 +97,12 @@ beforeEach(() => {
     driverSignalAdapter: createFakeDriverSignalAdapter(),
     printClient: createFakePrintClient(),
     adminSessionSecret: 'a'.repeat(32),
+    // minTicketDurationMs: 0 — these tests post an entrance then an exit
+    // for the same plate milliseconds apart (real wall-clock time), far
+    // under production's 2-minute default; the tests for the new gate
+    // below override this per-test instead. See
+    // docs/plans/2026-12-10-min-ticket-duration-plan.md.
+    ticketConfig: { reweighWindowMs: 2 * 60 * 60 * 1000, plateDeductionWindowMs: 24 * 60 * 60 * 1000, minTicketDurationMs: 0 },
   });
 });
 
@@ -273,14 +279,13 @@ describe('POST /webhooks/camera/entrance', () => {
     expect(repo.findById(first.json().ticketId)?.status).toBe('OPEN');
   });
 
-  it('records entryCaptureFailed when the scale times out, and withholds the driver signal', async () => {
+  it('discards the reading (no ticket) when the scale times out, and withholds the driver signal', async () => {
     nextScaleReading = { weightKg: null, weightCaptureFailed: true };
 
-    await postEntrance({ plate: 'TIME001' });
+    const response = await postEntrance({ plate: 'TIME001' });
 
-    const ticket = repo.findOpenByPlate('TIME001');
-    expect(ticket?.entryWeightKg).toBeNull();
-    expect(ticket?.entryCaptureFailed).toBe(true);
+    expect(response.json()).toEqual({ kind: 'reading_weight_capture_failed' });
+    expect(repo.findOpenByPlate('TIME001')).toBeUndefined();
     // Never auto-release without a captured weight — the truck stays held
     // until an operator corrects the record (manual release button, not
     // modeled here).
@@ -532,7 +537,7 @@ describe('POST /webhooks/camera/exit', () => {
     expect(scaleContexts.length).toBe(1);
   });
 
-  it('still flags an anomaly if a found re-weigh candidate exists but the scale capture then fails', async () => {
+  it('discards the reading (not an anomaly) when a found re-weigh candidate exists but the scale capture then fails', async () => {
     nextScaleReading = { weightKg: 20000, weightCaptureFailed: false };
     await postEntrance({ plate: 'NMT0003' });
     nextScaleReading = { weightKg: 19500, weightCaptureFailed: false };
@@ -549,25 +554,24 @@ describe('POST /webhooks/camera/exit', () => {
     nextScaleReading = { weightKg: null, weightCaptureFailed: true };
     const failedExit = await postExit({ plate: 'NMT0003' });
 
-    expect(failedExit.json().kind).toBe('anomaly_flagged');
-    const ticket = repo.findById(failedExit.json().ticketId);
-    expect(ticket?.status).toBe('ANOMALY');
+    expect(failedExit.json()).toEqual({ kind: 'reading_weight_capture_failed' });
+    expect(repo.findById(originalTicket.id)?.status).toBe('CLOSED');
   });
 
-  it('leaves the ticket OPEN and withholds the driver signal when the exit scale read times out', async () => {
+  it('discards the reading and leaves the ticket OPEN, untouched, when the exit scale read times out', async () => {
     nextScaleReading = { weightKg: 15000, weightCaptureFailed: false };
-    await postEntrance({ plate: 'EXITFAI' });
+    const entrance = await postEntrance({ plate: 'EXITFAI' });
 
     nextScaleReading = { weightKg: null, weightCaptureFailed: true };
     const exit = await postExit({ plate: 'EXITFAI' });
 
     // Never auto-close/release without a captured weight — there is no way
     // to re-weigh the truck once it has left the scale, so the ticket is
-    // left OPEN, waiting for a later successful exit read or a manual
-    // admin correction (PATCH /tickets/:id/exit already closes an OPEN
-    // ticket, unchanged).
-    expect(exit.json().kind).toBe('exit_capture_pending');
-    const ticket = repo.findById(exit.json().ticketId);
+    // left OPEN, untouched, waiting for a later successful exit read or a
+    // manual admin correction (PATCH /tickets/:id/exit already closes an
+    // OPEN ticket, unchanged).
+    expect(exit.json()).toEqual({ kind: 'reading_weight_capture_failed' });
+    const ticket = repo.findById(entrance.json().ticketId);
     expect(ticket?.status).toBe('OPEN');
     expect(ticket?.exitCaptureFailed).toBe(false);
     expect(ticket?.netWeightKg).toBeNull();
@@ -1275,4 +1279,92 @@ describe('plate-normalization wired into the camera flow', () => {
 
     expect(response.json()).toEqual({ kind: 'plate_unreadable' });
   });
+});
+
+// See docs/plans/2026-12-10-min-ticket-duration-plan.md and master plan §5/§11.
+describe('minimum ticket duration', () => {
+  beforeEach(() => {
+    // Overrides the outer beforeEach's minTicketDurationMs: 0 with a
+    // realistic, non-zero value — this is the one describe block that
+    // actually exercises the gate; every other test in this file relies on
+    // posting an entrance then an exit milliseconds apart (real wall-clock
+    // time), which the production default would otherwise discard.
+    app = buildApp({
+      db,
+      scaleClient: createFakeScaleClient(),
+      driverSignalAdapter: createFakeDriverSignalAdapter(),
+      printClient: createFakePrintClient(),
+      adminSessionSecret: 'a'.repeat(32),
+      ticketConfig: {
+        reweighWindowMs: 2 * 60 * 60 * 1000,
+        plateDeductionWindowMs: 24 * 60 * 60 * 1000,
+        minTicketDurationMs: 2 * 60 * 1000,
+      },
+    });
+  });
+
+  it('discards an exit reading that would close the matching OPEN ticket less than 2 minutes after its entry', async () => {
+    nextScaleReading = { weightKg: 20000, weightCaptureFailed: false };
+    const entrance = await postEntrance({ plate: 'MTD0001' });
+    expect(entrance.json().kind).toBe('ticket_opened');
+
+    nextScaleReading = { weightKg: 8000, weightCaptureFailed: false };
+    const exit = await postExit({ plate: 'MTD0001' });
+
+    expect(exit.json()).toEqual({ kind: 'reading_too_soon_after_entry' });
+    expect(driverSignalCalls).toEqual(['in']);
+    expect(printCalls).toBe(0);
+    expect(repo.findOpenByPlate('MTD0001')?.id).toBe(entrance.json().ticketId);
+    // No second scale read for the discarded exit.
+    expect(scaleContexts).toHaveLength(1);
+
+    const discarded = repo
+      .listUnresolvedEvents({})
+      .items.find((e) => (JSON.parse(e.rawPayload) as { discarded?: string }).discarded === 'too_soon_after_entry');
+    expect(discarded).toBeDefined();
+  });
+
+  it('closes the ticket normally once at least 2 minutes have passed since entry', async () => {
+    nextScaleReading = { weightKg: 20000, weightCaptureFailed: false };
+    const entrance = await postEntrance({ plate: 'MTD0002' });
+    const ticket = repo.findById(entrance.json().ticketId)!;
+
+    repo.updateEntry(ticket.id, {
+      entryAt: new Date(Date.now() - 2 * 60 * 1000),
+      entryWeightKg: ticket.entryWeightKg,
+      entryCameraId: ticket.entryCameraId,
+      entryCaptureFailed: false,
+    });
+
+    nextScaleReading = { weightKg: 8000, weightCaptureFailed: false };
+    const exit = await postExit({ plate: 'MTD0002' });
+
+    expect(exit.json().kind).toBe('ticket_closed');
+  });
+
+  it("does not apply to an internal truck's tare-exit path, even with no elapsed time at all", async () => {
+    const truck = truckRepo.createTruck({ plate: 'MTD0003', label: 'Test truck' });
+    const conjunto = truckRepo.createConjunto({ name: 'Conjunto MTD0003' });
+    const assignment = truckRepo.assignConjuntoToTruck({
+      truckId: truck.id,
+      conjuntoId: conjunto.id,
+      tareWeightKg: 9000,
+    });
+    truckRepo.activateTruckConjunto(assignment.id);
+
+    nextScaleReading = { weightKg: 22000, weightCaptureFailed: false };
+    const exit = await postExit({ plate: 'MTD0003' });
+
+    expect(exit.json().kind).toBe('ticket_closed');
+  });
+
+  // The re-weigh and plate-misread-deduction cascade branches are exercised
+  // directly at the session-service level
+  // (`findExitCandidateEntryAtForMinDuration` in session-service.test.ts) —
+  // reproducing them here would also require a shorter
+  // `duplicatePlateDebounceMs` than `minTicketDurationMs`, since with equal
+  // (default) values a re-weigh candidate can never actually be "too soon"
+  // without first being caught by the existing duplicate-plate-exit
+  // debounce (its reused entryAt is always at or before the backdated exit
+  // that debounce requires).
 });

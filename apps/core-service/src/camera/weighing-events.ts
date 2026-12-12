@@ -28,7 +28,9 @@ export type WeighingOutcome =
   | 'ticket_closed_by_deduction'
   | 'exit_capture_pending'
   | 'anomaly_flagged'
-  | 'plate_unreadable';
+  | 'plate_unreadable'
+  /** The scale never produced a valid weight — discarded outright, no ticket created/touched. See docs/plans/2026-12-11-discard-on-weight-capture-failure-plan.md. */
+  | 'reading_weight_capture_failed';
 
 export interface WeighingResultEvent {
   direction: WeighingDirection;
@@ -37,7 +39,7 @@ export interface WeighingResultEvent {
   weightCaptureFailed: boolean;
   failureReason?: ScaleReadFailureReason;
   outcome: WeighingOutcome;
-  /** Absent only for `plate_unreadable`, the one outcome with no ticket at all. */
+  /** Absent for `plate_unreadable` and `reading_weight_capture_failed` — the two outcomes with no ticket at all. */
   ticket?: Ticket;
 }
 

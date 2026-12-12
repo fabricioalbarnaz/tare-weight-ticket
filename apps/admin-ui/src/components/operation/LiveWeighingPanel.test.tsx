@@ -241,6 +241,36 @@ describe('LiveWeighingPanel', () => {
     expect(await screen.findByText(/plate not recognized/i)).toBeInTheDocument();
   });
 
+  it('shows an exit-worded alert (no ticket) when the exit scale capture fails', async () => {
+    await goToOperationPage();
+
+    emitToStreams('weighing-result', {
+      direction: 'exit',
+      rawPlate: 'EXITFAIL',
+      weightKg: null,
+      weightCaptureFailed: true,
+      failureReason: 'stability_timeout',
+      outcome: 'reading_weight_capture_failed',
+    });
+
+    expect(await screen.findByText(/exit weight capture failed/i)).toBeInTheDocument();
+  });
+
+  it('shows an entrance-worded alert (no ticket) when the entrance scale capture fails', async () => {
+    await goToOperationPage();
+
+    emitToStreams('weighing-result', {
+      direction: 'entrance',
+      rawPlate: 'ENTRYFAIL',
+      weightKg: null,
+      weightCaptureFailed: true,
+      failureReason: 'stability_timeout',
+      outcome: 'reading_weight_capture_failed',
+    });
+
+    expect(await screen.findByText(/entry weight capture failed/i)).toBeInTheDocument();
+  });
+
   it('clears back to idle a few seconds after showing the result', async () => {
     await goToOperationPage();
     vi.useFakeTimers({ shouldAdvanceTime: true });
