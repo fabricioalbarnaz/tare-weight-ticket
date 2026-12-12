@@ -1012,6 +1012,9 @@ describe('scale read preempted by a newer plate', () => {
         driverSignalAdapter: createFakeDriverSignalAdapter(),
         printClient: createFakePrintClient(),
         adminSessionSecret: 'a'.repeat(32),
+        // Same reason as the outer beforeEach's override: this scenario posts
+        // an entrance then an exit for the same plate milliseconds apart.
+        ticketConfig: { reweighWindowMs: 2 * 60 * 60 * 1000, plateDeductionWindowMs: 24 * 60 * 60 * 1000, minTicketDurationMs: 0 },
       });
     });
 
