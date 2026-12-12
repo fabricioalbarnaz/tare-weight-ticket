@@ -613,6 +613,27 @@ related to this feature); `admin-ui` test 55/55 once run with
 worker-startup timeout affecting every test file in that workspace, a
 container resource issue rather than a code issue).
 
+**Redeploy (2026-12-09):** the merge of `origin/main` (ticket plate edit
+above, plus the recurring-plate startup seed and the confidence-0
+extra-character drop in plate normalization — no schema change) into the
+local siren-config work was deployed to this production install.
+Verified via the Alpine container on an isolated `git archive HEAD` copy
+(not the repo root — the NSSM bridge services run from
+`C:\EixoLink\node_modules`, so it can't be swapped to a Linux install):
+`typecheck`/`build` clean; `test` core-service 518/518; admin-ui 60/61,
+the 1 failure being `ConfigPage.test.tsx`'s "never shows the
+Configuration link to an operator", a pre-existing flake (fails
+intermittently before the merge too — an `EventSource is not defined`
+race in jsdom). `lint` fails only on `.scratch-query.js`, an ad-hoc
+read-only query script accidentally committed at the repo root in
+`bbe8a2c`. Live `tare.sqlite` backed up online (`better-sqlite3`
+`.backup()`, `integrity_check` ok) to
+`data/backup-before-rebuild-20261209/tare.online-backup.sqlite` and the
+prior image tagged `docker-core-service:rollback-20261209` before
+rebuilding. Post-deploy: container healthy, ticket count unchanged
+(1389 / last id 1394), `plates` 2208 rows (startup seed applied), both
+siren flags still `true`, no errors in startup logs.
+
 `npm run lint`, `npm run typecheck`, `npm run test`, and `npm run build` all
 passed from the repo root as of the last phases merged; re-verify rather
 than trusting this note once new work lands.
