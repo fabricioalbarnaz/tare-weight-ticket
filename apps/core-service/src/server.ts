@@ -5,6 +5,7 @@ import pino from 'pino';
 import { buildApp } from './app.js';
 import { createDb } from './db/client.js';
 import { seedManualRecurringPlates } from './db/seed-recurring-plates.js';
+import { seedNewUsers20261215 } from './db/seed-new-users-20261215.js';
 import { createDgnFrameParser } from './scale/dgn-frame-parser.js';
 import { createTcpScaleClient } from './scale/tcp-client.js';
 import { loadScaleConfig } from './scale/config.js';
@@ -48,6 +49,7 @@ const logger = pino({ level: process.env.LOG_LEVEL ?? 'info' });
 
 const { db } = createDb(dbPath);
 seedManualRecurringPlates(db);
+seedNewUsers20261215(db);
 
 const scaleConfig = loadScaleConfig();
 const scaleClient = createTcpScaleClient({
