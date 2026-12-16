@@ -284,6 +284,53 @@ function checkDuplicatePlateRead(
 }
 
 /**
+ * Discards a reading for a plate that already has an entrance or exit
+ * reading in flight right now — i.e. accepted by one of these two handlers
+ * but not yet finished (still waiting on the scale, or on its ticket
+ * write). Entrance and exit share one `inFlightPlates` set so this catches
+ * a same-direction race (two pushes for the same plate, e.g. a camera
+ * retry while the first is still being processed) and, just as important,
+ * a cross-direction one: two webhooks for the same plate landing close
+ * enough together that the second one's checks below (post-release/
+ * duplicate-plate debounce, minimum ticket duration) run before the first
+ * has committed anything, so none of them see it yet. A registered
+ * internal truck's tare resolves identically regardless of ticket state,
+ * so neither direction's own gates ever catch that case on their own — see
+ * docs/runbooks/known-ticket-failure-patterns.md ("entrance and exit
+ * racing for the same plate, internal truck via tare") for the concrete
+ * ticket pair this was missing. Checked first, before any of the
+ * direction-specific checks, so it closes the race for all of them at
+ * once. Returns true (and has already replied) when the reading was
+ * discarded; an unreadable plate (`''`) is never locked or checked against
+ * — same reasoning as `checkDuplicatePlateRead`.
+ */
+function checkConcurrentSamePlate(
+  options: CameraRoutesOptions,
+  request: FastifyRequest,
+  reply: FastifyReply,
+  direction: 'entrance' | 'exit',
+  event: NormalizedCameraEvent,
+  triggeredAt: Date,
+  inFlightPlates: Set<string>,
+): boolean {
+  if (event.rawPlate === '' || !inFlightPlates.has(event.rawPlate)) return false;
+
+  request.log.warn(
+    { plate: event.rawPlate, cameraId: event.cameraId, direction },
+    `camera: ${direction} reading discarded — a reading for this same plate (entrance or exit) is already being processed; see docs/runbooks/known-ticket-failure-patterns.md`,
+  );
+  options.recordRawEvent(direction === 'entrance' ? 'camera_entrance' : 'camera_exit', {
+    rawPlate: event.rawPlate,
+    cameraId: event.cameraId,
+    triggeredAt,
+    discarded: 'concurrent_reading_same_plate',
+    ...event.readQuality,
+  });
+  reply.send({ kind: 'reading_concurrent_same_plate' });
+  return true;
+}
+
+/**
  * Discards a reading whose scale capture was preempted by a newer reading
  * for a different plate (the scale is one platform, so the new plate means
  * this truck is no longer the one being weighed) — see
@@ -415,6 +462,12 @@ function checkTooSoonAfterEntry(
 }
 
 export function registerCameraRoutes(app: FastifyInstance, options: CameraRoutesOptions): void {
+  // Plates with a reading currently in flight (from acceptance until the
+  // handler finishes, success or discard) — shared between both handlers
+  // below so an entrance and an exit for the same plate can never race
+  // each other. See `checkConcurrentSamePlate`.
+  const inFlightPlates = new Set<string>();
+
   app.post('/webhooks/camera/entrance', async (request, reply) => {
     // Captured before the scale wait — only used for the post-release
     // debounce check below, which is about when the truck physically
@@ -428,102 +481,109 @@ export function registerCameraRoutes(app: FastifyInstance, options: CameraRoutes
     if (anprEvent === null) return;
 
     const event = applyPlateNormalization(options, request, 'entrance', normalizeCameraPayload(anprEvent));
-    if (checkPostReleaseDebounce(options, request, reply, 'entrance', event, triggeredAt)) return;
-    if (checkDuplicatePlateRead(options, request, reply, 'entrance', event, triggeredAt)) return;
+    if (checkConcurrentSamePlate(options, request, reply, 'entrance', event, triggeredAt, inFlightPlates)) return;
+    if (event.rawPlate !== '') inFlightPlates.add(event.rawPlate);
 
-    options.weighingEvents.emitPlateReceived({ direction: 'entrance', rawPlate: event.rawPlate });
+    try {
+      if (checkPostReleaseDebounce(options, request, reply, 'entrance', event, triggeredAt)) return;
+      if (checkDuplicatePlateRead(options, request, reply, 'entrance', event, triggeredAt)) return;
 
-    const scaleResult = await options.scaleClient.readStableWeight({
-      logger: request.log,
-      direction: 'entrance',
-      plate: event.rawPlate,
-      // Already normalized ('' when unreadable) — a readable plate preempts
-      // any in-flight read for a different plate.
-      plateKey: event.rawPlate,
-    });
-    if (checkPreempted(options, request, reply, 'entrance', event, triggeredAt, scaleResult)) return;
-    const { weightKg, weightCaptureFailed, failureReason, waitedMs, attemptsUsed } = scaleResult;
-    // Captured right after the scale read settles (or gives up) — this is
-    // entryAt: the moment the weighing itself finished, not when the truck
-    // crossed the camera (see docs/plans/2026-11-04-ticket-timestamp-from-weighing-plan.md).
-    const weighingFinishedAt = new Date();
+      options.weighingEvents.emitPlateReceived({ direction: 'entrance', rawPlate: event.rawPlate });
 
-    const result = options.sessionService.handleEntranceReading({
-      rawPlate: event.rawPlate,
-      cameraId: event.cameraId,
-      timestamp: event.timestamp,
-      readQuality: event.readQuality,
-      weighingFinishedAt,
-      weightKg,
-      weightCaptureFailed,
-      failureReason,
-      waitedMs,
-      attemptsUsed,
-    });
+      const scaleResult = await options.scaleClient.readStableWeight({
+        logger: request.log,
+        direction: 'entrance',
+        plate: event.rawPlate,
+        // Already normalized ('' when unreadable) — a readable plate preempts
+        // any in-flight read for a different plate.
+        plateKey: event.rawPlate,
+      });
+      if (checkPreempted(options, request, reply, 'entrance', event, triggeredAt, scaleResult)) return;
+      const { weightKg, weightCaptureFailed, failureReason, waitedMs, attemptsUsed } = scaleResult;
+      // Captured right after the scale read settles (or gives up) — this is
+      // entryAt: the moment the weighing itself finished, not when the truck
+      // crossed the camera (see docs/plans/2026-11-04-ticket-timestamp-from-weighing-plan.md).
+      const weighingFinishedAt = new Date();
 
-    options.weighingEvents.emitWeighingResult({
-      direction: 'entrance',
-      rawPlate: event.rawPlate,
-      weightKg,
-      weightCaptureFailed,
-      failureReason,
-      outcome: result.kind,
-      ticket: 'ticket' in result ? result.ticket : undefined,
-    });
+      const result = options.sessionService.handleEntranceReading({
+        rawPlate: event.rawPlate,
+        cameraId: event.cameraId,
+        timestamp: event.timestamp,
+        readQuality: event.readQuality,
+        weighingFinishedAt,
+        weightKg,
+        weightCaptureFailed,
+        failureReason,
+        waitedMs,
+        attemptsUsed,
+      });
 
-    // Signaled only after handleEntranceReading above has returned — i.e.
-    // only once the reading is durably recorded — never before. Releasing
-    // the truck is irreversible (it can't be re-weighed), so the record
-    // must exist first; signaling first risked releasing a truck whose
-    // weight/plate was never actually saved (e.g. a DB write failure, or a
-    // plate that only normalizes to empty inside the session service),
-    // which would make that load unbillable (2026-11-04).
-    //
-    // Deliberate reversal of the earlier "always signal, truck never
-    // stuck" design: once a weight is never recoverable after the truck
-    // leaves the scale, releasing it without one is worse than holding it
-    // — the operator's manual release button is the only way forward from
-    // here until the record is corrected (see docs/plans/2026-10-27-...).
-    // An unreadable plate withholds the signal for the same reason (added
-    // 2026-11-03): with no plate, a captured weight can never be attributed
-    // to a truck afterward, which blocks payment downstream — see
-    // docs/plans/2026-11-03-withhold-signal-on-unreadable-plate-plan.md.
-    if (!options.systemConfigRepository.getSirenConfig().sirenInEnabled) {
-      // Short-circuits ahead of every other condition below — disabled by
-      // config means the signal never fires, period, regardless of how
-      // clean the reading was. See
-      // docs/plans/2026-12-01-siren-enable-config-plan.md.
-      request.log.warn({}, 'camera: entrance driver signal disabled by config, withholding signal');
-    } else if (result.kind === 'plate_unreadable') {
-      request.log.warn({}, 'camera: entrance plate unreadable, withholding driver signal — truck held pending manual intervention');
-    } else if (weightCaptureFailed) {
-      request.log.warn(
-        { plate: event.rawPlate, failureReason },
-        'camera: entrance weight capture failed, withholding driver signal — truck held pending manual correction',
-      );
-    } else if (weightKg === 0) {
-      // A stable zero-weight reading is a successful capture, not a
-      // failure — the ticket is created normally above — but it's
-      // suspicious enough (truck loaded or empty) to hold the driver for
-      // manual review instead of signaling. See
-      // docs/plans/2026-12-01-siren-zero-weight-suppression-plan.md.
-      request.log.warn(
-        { plate: event.rawPlate },
-        'camera: entrance weight captured as zero, withholding driver signal — truck held pending manual intervention',
-      );
-    } else {
-      await options.driverSignalAdapter.signalDriver('in');
+      options.weighingEvents.emitWeighingResult({
+        direction: 'entrance',
+        rawPlate: event.rawPlate,
+        weightKg,
+        weightCaptureFailed,
+        failureReason,
+        outcome: result.kind,
+        ticket: 'ticket' in result ? result.ticket : undefined,
+      });
+
+      // Signaled only after handleEntranceReading above has returned — i.e.
+      // only once the reading is durably recorded — never before. Releasing
+      // the truck is irreversible (it can't be re-weighed), so the record
+      // must exist first; signaling first risked releasing a truck whose
+      // weight/plate was never actually saved (e.g. a DB write failure, or a
+      // plate that only normalizes to empty inside the session service),
+      // which would make that load unbillable (2026-11-04).
+      //
+      // Deliberate reversal of the earlier "always signal, truck never
+      // stuck" design: once a weight is never recoverable after the truck
+      // leaves the scale, releasing it without one is worse than holding it
+      // — the operator's manual release button is the only way forward from
+      // here until the record is corrected (see docs/plans/2026-10-27-...).
+      // An unreadable plate withholds the signal for the same reason (added
+      // 2026-11-03): with no plate, a captured weight can never be attributed
+      // to a truck afterward, which blocks payment downstream — see
+      // docs/plans/2026-11-03-withhold-signal-on-unreadable-plate-plan.md.
+      if (!options.systemConfigRepository.getSirenConfig().sirenInEnabled) {
+        // Short-circuits ahead of every other condition below — disabled by
+        // config means the signal never fires, period, regardless of how
+        // clean the reading was. See
+        // docs/plans/2026-12-01-siren-enable-config-plan.md.
+        request.log.warn({}, 'camera: entrance driver signal disabled by config, withholding signal');
+      } else if (result.kind === 'plate_unreadable') {
+        request.log.warn({}, 'camera: entrance plate unreadable, withholding driver signal — truck held pending manual intervention');
+      } else if (weightCaptureFailed) {
+        request.log.warn(
+          { plate: event.rawPlate, failureReason },
+          'camera: entrance weight capture failed, withholding driver signal — truck held pending manual correction',
+        );
+      } else if (weightKg === 0) {
+        // A stable zero-weight reading is a successful capture, not a
+        // failure — the ticket is created normally above — but it's
+        // suspicious enough (truck loaded or empty) to hold the driver for
+        // manual review instead of signaling. See
+        // docs/plans/2026-12-01-siren-zero-weight-suppression-plan.md.
+        request.log.warn(
+          { plate: event.rawPlate },
+          'camera: entrance weight captured as zero, withholding driver signal — truck held pending manual intervention',
+        );
+      } else {
+        await options.driverSignalAdapter.signalDriver('in');
+      }
+
+      // Internal trucks (master plan §11) can close a ticket right on the
+      // entrance leg — the exit leg comes from the registered tare, not a
+      // later webhook — so printing has to be triggered here too, not just
+      // in the exit handler below.
+      if (result.kind === 'ticket_closed_via_tare' || result.kind === 'ticket_closed_via_tare_by_deduction') {
+        await options.printService.printIfNeeded(result.ticket);
+      }
+
+      reply.send(toResponseBody(result));
+    } finally {
+      if (event.rawPlate !== '') inFlightPlates.delete(event.rawPlate);
     }
-
-    // Internal trucks (master plan §11) can close a ticket right on the
-    // entrance leg — the exit leg comes from the registered tare, not a
-    // later webhook — so printing has to be triggered here too, not just
-    // in the exit handler below.
-    if (result.kind === 'ticket_closed_via_tare' || result.kind === 'ticket_closed_via_tare_by_deduction') {
-      await options.printService.printIfNeeded(result.ticket);
-    }
-
-    reply.send(toResponseBody(result));
   });
 
   app.post('/webhooks/camera/exit', async (request, reply) => {
@@ -535,82 +595,89 @@ export function registerCameraRoutes(app: FastifyInstance, options: CameraRoutes
     if (anprEvent === null) return;
 
     const event = applyPlateNormalization(options, request, 'exit', normalizeCameraPayload(anprEvent));
-    if (checkPostReleaseDebounce(options, request, reply, 'exit', event, triggeredAt)) return;
-    if (checkDuplicatePlateRead(options, request, reply, 'exit', event, triggeredAt)) return;
-    if (checkNoResolvableExitCandidate(options, request, reply, event, triggeredAt)) return;
-    if (checkTooSoonAfterEntry(options, request, reply, event, triggeredAt)) return;
+    if (checkConcurrentSamePlate(options, request, reply, 'exit', event, triggeredAt, inFlightPlates)) return;
+    if (event.rawPlate !== '') inFlightPlates.add(event.rawPlate);
 
-    options.weighingEvents.emitPlateReceived({ direction: 'exit', rawPlate: event.rawPlate });
+    try {
+      if (checkPostReleaseDebounce(options, request, reply, 'exit', event, triggeredAt)) return;
+      if (checkDuplicatePlateRead(options, request, reply, 'exit', event, triggeredAt)) return;
+      if (checkNoResolvableExitCandidate(options, request, reply, event, triggeredAt)) return;
+      if (checkTooSoonAfterEntry(options, request, reply, event, triggeredAt)) return;
 
-    const scaleResult = await options.scaleClient.readStableWeight({
-      logger: request.log,
-      direction: 'exit',
-      plate: event.rawPlate,
-      plateKey: event.rawPlate,
-    });
-    if (checkPreempted(options, request, reply, 'exit', event, triggeredAt, scaleResult)) return;
-    const { weightKg, weightCaptureFailed, failureReason, waitedMs, attemptsUsed } = scaleResult;
-    // See the matching comment in the entrance handler.
-    const weighingFinishedAt = new Date();
+      options.weighingEvents.emitPlateReceived({ direction: 'exit', rawPlate: event.rawPlate });
 
-    const result = options.sessionService.handleExitReading({
-      rawPlate: event.rawPlate,
-      cameraId: event.cameraId,
-      timestamp: event.timestamp,
-      readQuality: event.readQuality,
-      weighingFinishedAt,
-      weightKg,
-      weightCaptureFailed,
-      failureReason,
-      waitedMs,
-      attemptsUsed,
-    });
-
-    options.weighingEvents.emitWeighingResult({
-      direction: 'exit',
-      rawPlate: event.rawPlate,
-      weightKg,
-      weightCaptureFailed,
-      failureReason,
-      outcome: result.kind,
-      ticket: 'ticket' in result ? result.ticket : undefined,
-    });
-
-    // See the matching comment in the entrance handler — signaled only
-    // after handleExitReading above has returned successfully.
-    if (!options.systemConfigRepository.getSirenConfig().sirenOutEnabled) {
+      const scaleResult = await options.scaleClient.readStableWeight({
+        logger: request.log,
+        direction: 'exit',
+        plate: event.rawPlate,
+        plateKey: event.rawPlate,
+      });
+      if (checkPreempted(options, request, reply, 'exit', event, triggeredAt, scaleResult)) return;
+      const { weightKg, weightCaptureFailed, failureReason, waitedMs, attemptsUsed } = scaleResult;
       // See the matching comment in the entrance handler.
-      request.log.warn({}, 'camera: exit driver signal disabled by config, withholding signal');
-    } else if (result.kind === 'plate_unreadable') {
-      request.log.warn({}, 'camera: exit plate unreadable, withholding driver signal — truck held pending manual intervention');
-    } else if (weightCaptureFailed) {
-      request.log.warn(
-        { plate: event.rawPlate, failureReason },
-        'camera: exit weight capture failed, withholding driver signal — truck held pending manual correction',
-      );
-    } else if (weightKg === 0) {
-      // See the matching comment in the entrance handler.
-      request.log.warn(
-        { plate: event.rawPlate },
-        'camera: exit weight captured as zero, withholding driver signal — truck held pending manual intervention',
-      );
-    } else {
-      await options.driverSignalAdapter.signalDriver('out');
-    }
+      const weighingFinishedAt = new Date();
 
-    // ticket_reweighed and ticket_closed_by_deduction (master plan §5/§11)
-    // are already CLOSED the moment handleExitReading returns them — print
-    // exactly like a normal ticket_closed.
-    if (
-      result.kind === 'ticket_closed' ||
-      result.kind === 'ticket_reweighed' ||
-      result.kind === 'ticket_closed_by_deduction' ||
-      result.kind === 'ticket_closed_via_tare_by_deduction'
-    ) {
-      await options.printService.printIfNeeded(result.ticket);
-    }
+      const result = options.sessionService.handleExitReading({
+        rawPlate: event.rawPlate,
+        cameraId: event.cameraId,
+        timestamp: event.timestamp,
+        readQuality: event.readQuality,
+        weighingFinishedAt,
+        weightKg,
+        weightCaptureFailed,
+        failureReason,
+        waitedMs,
+        attemptsUsed,
+      });
 
-    reply.send(toResponseBody(result));
+      options.weighingEvents.emitWeighingResult({
+        direction: 'exit',
+        rawPlate: event.rawPlate,
+        weightKg,
+        weightCaptureFailed,
+        failureReason,
+        outcome: result.kind,
+        ticket: 'ticket' in result ? result.ticket : undefined,
+      });
+
+      // See the matching comment in the entrance handler — signaled only
+      // after handleExitReading above has returned successfully.
+      if (!options.systemConfigRepository.getSirenConfig().sirenOutEnabled) {
+        // See the matching comment in the entrance handler.
+        request.log.warn({}, 'camera: exit driver signal disabled by config, withholding signal');
+      } else if (result.kind === 'plate_unreadable') {
+        request.log.warn({}, 'camera: exit plate unreadable, withholding driver signal — truck held pending manual intervention');
+      } else if (weightCaptureFailed) {
+        request.log.warn(
+          { plate: event.rawPlate, failureReason },
+          'camera: exit weight capture failed, withholding driver signal — truck held pending manual correction',
+        );
+      } else if (weightKg === 0) {
+        // See the matching comment in the entrance handler.
+        request.log.warn(
+          { plate: event.rawPlate },
+          'camera: exit weight captured as zero, withholding driver signal — truck held pending manual intervention',
+        );
+      } else {
+        await options.driverSignalAdapter.signalDriver('out');
+      }
+
+      // ticket_reweighed and ticket_closed_by_deduction (master plan §5/§11)
+      // are already CLOSED the moment handleExitReading returns them — print
+      // exactly like a normal ticket_closed.
+      if (
+        result.kind === 'ticket_closed' ||
+        result.kind === 'ticket_reweighed' ||
+        result.kind === 'ticket_closed_by_deduction' ||
+        result.kind === 'ticket_closed_via_tare_by_deduction'
+      ) {
+        await options.printService.printIfNeeded(result.ticket);
+      }
+
+      reply.send(toResponseBody(result));
+    } finally {
+      if (event.rawPlate !== '') inFlightPlates.delete(event.rawPlate);
+    }
   });
 }
 

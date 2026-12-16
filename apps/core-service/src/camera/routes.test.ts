@@ -1206,6 +1206,81 @@ describe('internal trucks (pre-registered tare)', () => {
   });
 });
 
+// A real production pair of tickets (1503/1504, same plate, entryAt/exitAt
+// a second apart, entry/exit weights exactly swapped) showed this race:
+// entrance and exit webhooks for the same plate landing close enough
+// together that the second one's own gates (post-release/duplicate-plate
+// debounce, minimum ticket duration) ran before the first had committed
+// anything, so none of them caught it — see
+// docs/runbooks/known-ticket-failure-patterns.md.
+describe('concurrent reading for the same plate', () => {
+  it('discards an exit reading that arrives while an entrance reading for the same plate is still being processed — internal truck via tare', async () => {
+    const truck = truckRepo.createTruck({ plate: 'RAC0001', label: 'Race test truck' });
+    const conjunto = truckRepo.createConjunto({ name: 'Conjunto RAC0001' });
+    const assignment = truckRepo.assignConjuntoToTruck({ truckId: truck.id, conjuntoId: conjunto.id, tareWeightKg: 9000 });
+    truckRepo.activateTruckConjunto(assignment.id);
+    nextScaleReading = { weightKg: 21000, weightCaptureFailed: false };
+    scaleReadDelayMs = 50;
+
+    const entrancePromise = postEntrance({ plate: 'RAC0001' });
+    await delay(5); // let the entrance grab the lock before its (slow) scale read resolves
+    const exitResponse = await postExit({ plate: 'RAC0001' });
+    const entranceResponse = await entrancePromise;
+
+    expect(entranceResponse.json().kind).toBe('ticket_closed_via_tare');
+    expect(exitResponse.json()).toEqual({ kind: 'reading_concurrent_same_plate' });
+
+    // The race did not produce a second ticket — only the entrance's.
+    const tickets = sqlite.prepare('select id from tickets where plate = ?').all('RAC0001');
+    expect(tickets).toHaveLength(1);
+
+    const discarded = cameraRawEvents().find(
+      (e) =>
+        e.source === 'camera_exit' &&
+        (e.payload as { discarded?: string }).discarded === 'concurrent_reading_same_plate',
+    );
+    expect(discarded).toBeDefined();
+  });
+
+  it('discards an exit reading that arrives while an entrance reading for the same plate is still being processed — regular truck', async () => {
+    nextScaleReading = { weightKg: 20000, weightCaptureFailed: false };
+    scaleReadDelayMs = 50;
+
+    const entrancePromise = postEntrance({ plate: 'RAC0002' });
+    await delay(5);
+    const exitResponse = await postExit({ plate: 'RAC0002' });
+    const entranceResponse = await entrancePromise;
+
+    expect(entranceResponse.json().kind).toBe('ticket_opened');
+    // Caught by the concurrency lock, not by "no matching ticket" — the
+    // OPEN ticket simply didn't exist yet at the moment this exit landed.
+    expect(exitResponse.json()).toEqual({ kind: 'reading_concurrent_same_plate' });
+    expect(repo.findOpenByPlate('RAC0002')?.status).toBe('OPEN');
+  });
+
+  it('does not lock an unreadable plate against another unreadable reading', async () => {
+    scaleReadDelayMs = 50;
+
+    const firstPromise = postEntrance({ plate: '' });
+    await delay(5);
+    const secondResponse = await postEntrance({ plate: '' });
+    const firstResponse = await firstPromise;
+
+    expect(firstResponse.json().kind).toBe('plate_unreadable');
+    expect(secondResponse.json().kind).toBe('plate_unreadable');
+  });
+
+  it('releases the lock once the first reading finishes, so a later reading for the same plate proceeds normally', async () => {
+    nextScaleReading = { weightKg: 20000, weightCaptureFailed: false };
+
+    const first = await postEntrance({ plate: 'RAC0003' });
+    const second = await postExit({ plate: 'RAC0003' });
+
+    expect(first.json().kind).toBe('ticket_opened');
+    expect(second.json().kind).toBe('ticket_closed');
+  });
+});
+
 function seedRecurringPlate(plateNumber: string): void {
   const now = new Date();
   db.insert(plates).values({ plateNumber, createdAt: now, updatedAt: now }).run();
