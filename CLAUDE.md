@@ -742,6 +742,40 @@ rebuilding. Post-deploy: container healthy, `/health` 200, ticket count
 unchanged (1464 / last id 1469), `plates` 2208 rows, no errors in startup
 logs.
 
+**Redeploy (2026-12-16):** two commits — a one-time seed of 7 real Admin
+UI users (`seedNewUsers20261215`, run from `server.ts` on every startup
+like `seedManualRecurringPlates`, idempotent by username, each created
+with `mustChangePassword: true`) and a fix for a concurrent entrance/exit
+race for the same plate (ticket pair #1503/#1504 in production: entrance
+and exit webhooks landing close enough together that neither handler's
+own debounce/duration gates saw the other's in-flight write yet). The fix
+adds one `inFlightPlates` set shared by both webhook handlers in
+`camera/routes.ts`: a plate is locked from acceptance until that handler
+finishes (success or discard), and a reading for a plate already locked —
+either direction — is discarded immediately as
+`reading_concurrent_same_plate` (`raw_events` `discarded:
+'concurrent_reading_same_plate'`), before any of the existing gates run.
+An unreadable plate (`''`) is never locked, same reasoning as the
+existing duplicate-plate debounce. No schema change. See
+`docs/runbooks/known-ticket-failure-patterns.md` for the race's writeup.
+
+Verified with `lint`/`typecheck`/`test`/`build` run **natively on
+Windows** rather than in the Alpine container this time — the sandboxed
+`docker run ... npm install ...` verification command was refused twice
+by this session's own permission classifier as a "destructive" action
+(the harness environment, not Docker or the repo); native was used as a
+fallback and is noted here since it deviates from this repo's own stated
+verification standard for `core-service`/`admin-ui`. `lint` clean except
+the already-documented pre-existing `.scratch-query.js` errors
+(`bbe8a2c`); `typecheck`/`build` clean across every workspace; `test`
+535/535 core-service, no flake. Live `tare.sqlite` backed up online
+(`better-sqlite3` `.backup()`, `integrity_check` ok) to
+`data/backup-before-rebuild-20261216/tare.online-backup.sqlite` and the
+prior image tagged `docker-core-service:rollback-20261216` before
+rebuilding. Post-deploy: container healthy, `/health` 200, ticket count
+unchanged (1522 / last id 1527), `admin_users` 8 rows (the 7 new users
+seeded, each `must_change_password = 1`), no errors in startup logs.
+
 `npm run lint`, `npm run typecheck`, `npm run test`, and `npm run build` all
 passed from the repo root as of the last phases merged; re-verify rather
 than trusting this note once new work lands.

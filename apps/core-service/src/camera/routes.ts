@@ -60,16 +60,34 @@ const IGNORED_XML_LOG_CHARS = 500;
 async function readAnprXmlPart(request: FastifyRequest): Promise<{ xml: string | null; fieldNames: string[] }> {
   let xml: string | null = null;
   const fieldNames: string[] = [];
+  // TEMPORARY DIAGNOSTIC (added 2026-12-19, remove once a real payload has
+  // been captured) — every part's metadata, logged unconditionally (not
+  // just on an unusable push like ignoreUnusablePush's xmlSample below).
+  const partsDiagnostic: Array<{ fieldname: string; type: string; filename?: string; mimetype?: string; bytes?: number }> = [];
 
   for await (const part of request.parts()) {
     fieldNames.push(part.fieldname);
     if (part.type === 'file') {
       const buffer = await part.toBuffer();
+      partsDiagnostic.push({
+        fieldname: part.fieldname,
+        type: part.type,
+        filename: part.filename,
+        mimetype: part.mimetype,
+        bytes: buffer.length,
+      });
       if (part.fieldname === ANPR_XML_FIELD_NAME) {
         xml = buffer.toString('utf8');
       }
+    } else {
+      partsDiagnostic.push({ fieldname: part.fieldname, type: part.type });
     }
   }
+
+  request.log.warn(
+    { partsDiagnostic, fullXml: xml },
+    'TEMP DIAGNOSTIC camera: full raw payload capture (remove after collecting a real example)',
+  );
 
   return { xml, fieldNames };
 }
