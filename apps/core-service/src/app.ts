@@ -53,6 +53,13 @@ export interface BuildAppOptions {
    * docs/plans/2026-12-10-min-ticket-duration-plan.md.
    */
   ticketConfig?: TicketConfig;
+  /**
+   * Overrides where the three camera JPEGs get saved (`camera/image-storage.ts`)
+   * instead of reading `CAMERA_IMAGES_DIR` via `loadCameraConfig()`. Mainly
+   * for tests, which otherwise have no other way to point this at a
+   * disposable temp directory.
+   */
+  cameraImagesDir?: string;
 }
 
 export function buildApp(options: BuildAppOptions): FastifyInstance {
@@ -96,6 +103,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   const cameraConfig = loadCameraConfig();
   const plateNormalizationConfig = loadPlateNormalizationConfig();
+  const imagesDir = options.cameraImagesDir ?? cameraConfig.imagesDir;
 
   registerCameraRoutes(app, {
     db: options.db,
@@ -111,6 +119,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     getMostRecentExitAtByPlate: (plate) => repo.findMostRecentExitAtByPlate(plate),
     duplicatePlateDebounceMs: cameraConfig.duplicatePlateDebounceMs,
     minTicketDurationMs: ticketConfig.minTicketDurationMs,
+    imagesDir,
     recordRawEvent: (source, payload) => repo.recordRawEvent(source, payload),
     weighingEvents,
   });
@@ -129,6 +138,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     sessionSecret: options.adminSessionSecret,
     ticketEvents,
     weighingEvents,
+    imagesDir,
   });
 
   if (options.adminUiDir) {

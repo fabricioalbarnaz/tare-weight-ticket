@@ -18,6 +18,7 @@ import type { DriverSignalAdapter, DriverSignalDirection } from '../driver-signa
 import type { PrintClient } from '../printing/print-client.js';
 
 let dbPath: string;
+let cameraImagesDir: string;
 let sqlite: ReturnType<typeof createDb>['sqlite'];
 let db: Db;
 let repo: TicketRepository;
@@ -75,6 +76,7 @@ function createFakePrintClient(): PrintClient {
 
 beforeEach(() => {
   dbPath = path.join(os.tmpdir(), `tare-routes-test-${randomUUID()}.sqlite`);
+  cameraImagesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tare-camera-images-'));
   const created = createDb(dbPath);
   db = created.db;
   sqlite = created.sqlite;
@@ -103,6 +105,7 @@ beforeEach(() => {
     // below override this per-test instead. See
     // docs/plans/2026-12-10-min-ticket-duration-plan.md.
     ticketConfig: { reweighWindowMs: 2 * 60 * 60 * 1000, plateDeductionWindowMs: 24 * 60 * 60 * 1000, minTicketDurationMs: 0 },
+    cameraImagesDir,
   });
 });
 
@@ -117,6 +120,7 @@ afterEach(() => {
   for (const suffix of ['', '-wal', '-shm']) {
     fs.rmSync(dbPath + suffix, { force: true });
   }
+  fs.rmSync(cameraImagesDir, { recursive: true, force: true });
 });
 
 /**
@@ -187,6 +191,7 @@ async function postCameraEvent(
     deviceId?: string;
     charBelieve?: string;
     includeExtraJpegPart?: boolean;
+    includeAllImages?: boolean;
   } = {},
 ) {
   const parts = [
@@ -199,6 +204,16 @@ async function postCameraEvent(
       contentType: 'image/jpeg',
       filename: 'GU46962021387411438028',
     });
+  }
+  if (options.includeAllImages) {
+    for (const fieldName of ['detectionPicture', 'featurePicture', 'licensePlatePicture']) {
+      parts.push({
+        fieldName,
+        content: `fake-${fieldName}-bytes`,
+        contentType: 'image/jpeg',
+        filename: `GU${fieldName}`,
+      });
+    }
   }
   const { body, contentType } = await buildMultipartBody(parts);
   return app.inject({ method: 'POST', url, headers: { 'content-type': contentType }, payload: body });
@@ -252,6 +267,23 @@ describe('POST /webhooks/camera/entrance', () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.json().kind).toBe('ticket_opened');
+  });
+
+  it('saves the 3 camera images to disk and links their paths on the raw event', async () => {
+    const response = await postEntrance({ plate: 'IMG0001', includeAllImages: true });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().kind).toBe('ticket_opened');
+
+    const entranceEvent = cameraRawEvents().find((e) => e.payload.rawPlate === 'IMG0001');
+    const imagePaths = entranceEvent?.payload.imagePaths as Record<string, string> | undefined;
+    expect(new Set(Object.keys(imagePaths ?? {}))).toEqual(
+      new Set(['detectionPicture', 'featurePicture', 'licensePlatePicture']),
+    );
+    for (const imagePath of Object.values(imagePaths ?? {})) {
+      expect(fs.existsSync(imagePath)).toBe(true);
+      expect(imagePath.startsWith(cameraImagesDir)).toBe(true);
+    }
   });
 
   it('opens a second ticket on a second entrance for the same plate, leaving the first OPEN', async () => {
@@ -716,7 +748,7 @@ describe('duplicate plate debounce', () => {
 
     scaleContexts = [];
     driverSignalCalls = [];
-    const duplicate = await postEntrance({ plate: 'DUP0001' });
+    const duplicate = await postEntrance({ plate: 'DUP0001', includeAllImages: true });
 
     expect(duplicate.json()).toEqual({ kind: 'reading_duplicate' });
     expect(scaleContexts).toEqual([]);
@@ -725,6 +757,14 @@ describe('duplicate plate debounce', () => {
     const discarded = cameraRawEvents().find((e) => e.payload.discarded === 'duplicate_plate_read');
     expect(discarded).toBeDefined();
     expect(discarded?.payload).toMatchObject({ rawPlate: 'DUP0001' });
+    // Images are saved even for a reading that ends up discarded — see
+    // master plan §11 "camera images". The images are still read off the
+    // request and saved to disk before the duplicate-plate check runs.
+    const discardedImagePaths = discarded?.payload.imagePaths as Record<string, string> | undefined;
+    expect(Object.keys(discardedImagePaths ?? {})).toHaveLength(3);
+    for (const imagePath of Object.values(discardedImagePaths ?? {})) {
+      expect(fs.existsSync(imagePath)).toBe(true);
+    }
   });
 
   it('discards a second exit for the same plate inside the window, even after the ticket already closed (no false anomaly)', async () => {

@@ -1,5 +1,6 @@
 import { normalizePlate } from '../domain/plate.js';
 import type { AnprXmlEvent } from './anpr-xml.js';
+import type { CameraImagePaths } from './image-storage.js';
 
 /**
  * What the camera reported about its own plate read, kept verbatim in every
@@ -21,6 +22,12 @@ export interface NormalizedCameraEvent {
   cameraId: string;
   timestamp: Date;
   readQuality: CameraReadQuality;
+  /**
+   * Where the push's camera images ended up on disk (`camera/image-storage.ts`),
+   * set by `routes.ts` after `normalizeCameraPayload` runs — empty here, never
+   * read before that point.
+   */
+  imagePaths?: CameraImagePaths;
 }
 
 /**

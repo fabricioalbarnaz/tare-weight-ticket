@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import fastifyCookie from '@fastify/cookie';
 import fastifySession from '@fastify/session';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -32,6 +34,7 @@ import {
   reprintBodySchema,
   resetPasswordBodySchema,
   ticketIdParamsSchema,
+  ticketImageParamsSchema,
   truckConjuntoIdParamsSchema,
   truckIdParamsSchema,
   updateSirenConfigBodySchema,
@@ -54,6 +57,7 @@ import {
   type ReprintBody,
   type ResetPasswordBody,
   type TicketIdParams,
+  type TicketImageParams,
   type TruckConjuntoIdParams,
   type TruckIdParams,
   type UpdateSirenConfigBody,
@@ -86,6 +90,8 @@ export interface AdminRoutesOptions {
   sessionSecret: string;
   ticketEvents: TicketEvents;
   weighingEvents: WeighingEvents;
+  /** Base folder camera images are saved under — see `camera/image-storage.ts`. Used to serve a ticket's license-plate photo and to guard against serving a path outside it. */
+  imagesDir: string;
 }
 
 /** How often the SSE ticket stream writes a comment-only keepalive line, so idle LAN connections/proxies don't time it out. */
@@ -296,6 +302,49 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRoutesOp
           }
           const auditLog = options.repo.findAuditLogByTicketId(ticketId);
           reply.send({ ticket: serializeTicket(ticket), auditLog: auditLog.map(serializeAuditLogEntry) });
+        },
+      );
+
+      // Serves the license-plate photo (one of the 3 camera images, see
+      // camera/image-storage.ts) saved for this ticket's entry or exit
+      // leg, if any. 404 covers every "nothing to show" case alike (no
+      // ticket, no linked camera event for that leg, no image saved for
+      // it, or the file missing on disk) — the Admin UI just hides the
+      // <img> on a failed load, so the exact reason doesn't need its own
+      // response shape.
+      instance.get<{ Params: TicketImageParams }>(
+        '/tickets/:id/images/:leg',
+        { schema: { params: ticketImageParamsSchema }, preHandler: requireAuth },
+        async (request, reply) => {
+          const ticketId = Number(request.params.id);
+          const source = request.params.leg === 'entry' ? 'camera_entrance' : 'camera_exit';
+          const rawEvent = options.repo.findRawEventsByTicketId(ticketId).find((e) => e.source === source);
+          const imagePaths = rawEvent ? (JSON.parse(rawEvent.rawPayload) as { imagePaths?: Record<string, string> }).imagePaths : null;
+          const imagePath = imagePaths?.licensePlatePicture;
+          if (!imagePath) {
+            reply.code(404).send();
+            return;
+          }
+
+          // Defense in depth: the path is always one this server itself
+          // wrote (never user input), but confirm it's still inside
+          // imagesDir before reading it from disk.
+          const resolvedImagesDir = path.resolve(options.imagesDir);
+          const resolvedImagePath = path.resolve(imagePath);
+          if (
+            resolvedImagePath !== resolvedImagesDir &&
+            !resolvedImagePath.startsWith(resolvedImagesDir + path.sep)
+          ) {
+            reply.code(404).send();
+            return;
+          }
+
+          try {
+            const bytes = await fs.readFile(resolvedImagePath);
+            reply.header('Content-Type', 'image/jpeg').send(bytes);
+          } catch {
+            reply.code(404).send();
+          }
         },
       );
 

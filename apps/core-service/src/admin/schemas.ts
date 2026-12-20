@@ -16,6 +16,15 @@ export const ticketIdParamsSchema = {
   required: ['id'],
 } as const;
 
+export const ticketImageParamsSchema = {
+  type: 'object',
+  properties: {
+    id: { type: 'string', pattern: '^[0-9]+$' },
+    leg: { type: 'string', enum: ['entry', 'exit'] },
+  },
+  required: ['id', 'leg'],
+} as const;
+
 export const listTicketsQuerySchema = {
   type: 'object',
   properties: {
@@ -175,6 +184,11 @@ export interface LoginBody {
 
 export interface TicketIdParams {
   id: string;
+}
+
+export interface TicketImageParams {
+  id: string;
+  leg: 'entry' | 'exit';
 }
 
 export interface ListTicketsQuery {

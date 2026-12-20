@@ -776,6 +776,92 @@ rebuilding. Post-deploy: container healthy, `/health` 200, ticket count
 unchanged (1522 / last id 1527), `admin_users` 8 rows (the 7 new users
 seeded, each `must_change_password = 1`), no errors in startup logs.
 
+**Camera images saved to disk (2026-12-19):** the three JPEGs every camera
+push carries (`detectionPicture`/`featurePicture`/`licensePlatePicture`,
+master plan §7 item 3) were drained and discarded on receipt until now —
+they're saved for every push with a usable `anpr.xml` (even one later
+discarded by debounce/preemption/no-candidate/too-soon, at the user's
+explicit request — only a push with no `anpr.xml` at all, already
+"ignored", skips saving), via a new `camera/image-storage.ts`
+(`saveCameraImages`), named
+`{date}_{time}_{direction}_{plate}_{detection|feature|licensePlate}.jpg`,
+directly under `CAMERA_IMAGES_DIR` (no per-day subfolder — changed same
+day, at the user's explicit request, from an earlier version that nested
+one) — no ticket id exists yet at this point in the flow for most of
+these pushes, so the filename is the only thing identifying which event a
+saved image belongs to. The saved paths are recorded on the matching
+`camera_entrance`/`camera_exit` `raw_events` row's own `raw_payload` JSON,
+as an object keyed by picture field (`detectionPicture`/`featurePicture`/
+`licensePlatePicture`, not a plain array — changed same day so a caller
+can reliably pick just the license-plate one, see the next note) — new
+`imagePaths` field threaded through `NormalizedCameraEvent` in
+`camera/normalize.ts`, `EntranceReadingInput`/`ExitReadingInput`/
+`cameraRawPayload` in `tickets/session-service.ts`, and all 6 discard-path
+`recordRawEvent` calls in `camera/routes.ts` — no migration needed, that
+column was already free-form text. A disk-write failure is logged and
+swallowed, never blocking the ticket/scale/signal flow. Deliberately out
+of scope for now, at the user's explicit request: no retention/cleanup
+(grows indefinitely) — just the files plus the `raw_events` link.
+
+Configurable via a new `CAMERA_IMAGES_DIR` (fixed in-container path,
+`/app/camera-images`) + `CAMERA_IMAGES_HOST_DIR` (host-side folder for
+`docker/docker-compose.yml`'s bind mount, same pattern as `../data`,
+defaulting to `../data/camera-images`) — `core-service` runs in a Docker
+container, so an env var alone can't reach a folder outside it; the host
+folder can be anywhere on the PC, including outside the repo (e.g. a
+dedicated Documents folder), once that bind mount points there. See
+`docs/runbooks/per-pc-deployment.md`. `BuildAppOptions` gained an optional
+`cameraImagesDir` override (same pattern as `ticketConfig`) so tests can
+point this at a disposable temp directory instead of the default relative
+path. Verified via the Alpine container: `lint`/`typecheck`/`build` clean
+across all workspaces; `core-service` test 534/536, the 2 failures being
+the already-documented pre-existing cold-start `/health` flake and a
+`beforeEach`/`createDb`-style container-load hook timeout in
+`admin/weighing-stream.test.ts`, both confirmed non-reproducing by
+re-running the two files in isolation (11/11 passing). **Implemented and
+verified, not yet committed or deployed to any production install.**
+
+**Ticket detail page shows the license-plate photo (2026-12-19):** the
+ticket detail/edit screen now renders the entry and exit leg's saved
+license-plate image (one of the three camera images above) next to each
+leg's `EditLegForm`, via a new `TicketLegImage` component
+(`apps/admin-ui/src/components/tickets/TicketLegImage.tsx`) — a plain
+`<img>` pointed at a new `GET /api/admin/tickets/:id/images/:leg`
+(`leg` is `entry`/`exit`), `requireAuth`-gated like the rest of the ticket
+detail route so both profiles can see it. No new "does an image exist"
+field on the ticket itself: the backend just 404s (ticket not found, no
+linked `camera_entrance`/`camera_exit` raw event for that leg, no
+`imagePaths.licensePlatePicture` recorded, or the file missing on disk —
+every case collapsed into one response, since the exact reason doesn't
+change what the UI does) and the component's `onError` handler hides the
+whole card — the common case for any ticket created manually, resolved
+via an internal truck's tare, or predating this feature. New repository
+method `TicketRepository.findRawEventsByTicketId` (plain query by
+`linkedTicketId`, oldest first) finds the right raw event; the route then
+reads the path straight off that row's `raw_payload.imagePaths` and
+streams the file with `Content-Type: image/jpeg` — re-validating the
+resolved path stays inside `imagesDir` first (defense in depth; the path
+is always one this server wrote itself, never user input). `AdminUiOptions`/
+`AdminRoutesOptions` both gained `imagesDir`, reusing `app.ts`'s existing
+`options.cameraImagesDir ?? cameraConfig.imagesDir` value instead of
+loading it twice. The mock dev backend (`admin-ui/src/api/mocks/handlers.ts`)
+404s this route for every ticket except one fixture (plate `LMN0011`,
+the "historical" ticket), which serves two generated placeholder JPEGs
+for both legs — added so the feature can be checked visually with
+`npm run dev`/`VITE_API_MODE=mock` (visit `/tickets/5`) without a real
+backend; every other ticket still exercises the same "hide the card"
+fallback as production. Verified
+via the Alpine container: `lint`/`typecheck`/`build` clean across all
+workspaces; `core-service` test 536/542 full run (the 6 failures being the
+same already-documented pre-existing container-load `beforeEach`/
+`createDb` hook-timeout flakes, confirmed non-reproducing by re-running
+all 6 affected files in isolation — 164/164 passing, including the 4 new
+image-route tests); `admin-ui` test 63/64 with `--max-workers=2` (the 1
+failure being the already-documented pre-existing `ConfigPage.test.tsx`
+`EventSource is not defined` jsdom race, unrelated — the new
+`TicketDetailPage.test.tsx` image test passed). **Implemented and
+verified, not yet committed or deployed to any production install.**
+
 `npm run lint`, `npm run typecheck`, `npm run test`, and `npm run build` all
 passed from the repo root as of the last phases merged; re-verify rather
 than trusting this note once new work lands.

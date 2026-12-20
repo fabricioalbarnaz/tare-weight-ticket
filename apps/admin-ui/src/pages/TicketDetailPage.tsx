@@ -8,6 +8,7 @@ import { EditLegForm } from '../components/forms/EditLegForm';
 import { EditPlateForm } from '../components/forms/EditPlateForm';
 import { ReprintButton } from '../components/forms/ReprintButton';
 import { StatusBadge } from '../components/tickets/StatusBadge';
+import { TicketLegImage } from '../components/tickets/TicketLegImage';
 import { formatDateTime, formatWeight } from '../lib/datetime';
 
 export function TicketDetailPage() {
@@ -166,9 +167,13 @@ export function TicketDetailPage() {
       <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div className="space-y-4">
           <EditLegForm ticket={ticket} leg="entry" />
+          <TicketLegImage ticket={ticket} leg="entry" />
           <EditPlateForm ticket={ticket} />
         </div>
-        <EditLegForm ticket={ticket} leg="exit" />
+        <div className="space-y-4">
+          <EditLegForm ticket={ticket} leg="exit" />
+          <TicketLegImage ticket={ticket} leg="exit" />
+        </div>
       </div>
 
       <h2 className="mb-3 text-sm font-semibold text-slate-900">{t('ticketDetail.auditTrail')}</h2>

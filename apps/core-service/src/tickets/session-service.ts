@@ -1,6 +1,7 @@
 import { normalizePlate } from '../domain/plate.js';
 import type { ScaleReadFailureReason } from '../scale/types.js';
 import type { CameraReadQuality } from '../camera/normalize.js';
+import type { CameraImagePaths } from '../camera/image-storage.js';
 import type { ActiveTare, TruckRepository } from '../trucks/repository.js';
 import type { TicketConfig } from './config.js';
 import { findPlateDeductionMatch, type PlateDeductionCandidate } from './plate-deduction.js';
@@ -60,6 +61,8 @@ export interface EntranceReadingInput {
   timestamp: Date;
   /** Camera's own read confidence — stored in the camera raw event for analysis only. */
   readQuality?: CameraReadQuality;
+  /** Where this push's camera images were saved (`camera/image-storage.ts`) — stored in the camera raw event for traceability only. */
+  imagePaths?: CameraImagePaths;
   /**
    * Server clock time right after the scale read settled (or gave up) —
    * i.e. when the weighing itself finished, not when the truck crossed
@@ -96,6 +99,8 @@ export interface ExitReadingInput {
   timestamp: Date;
   /** Camera's own read confidence — stored in the camera raw event for analysis only. */
   readQuality?: CameraReadQuality;
+  /** Where this push's camera images were saved (`camera/image-storage.ts`) — stored in the camera raw event for traceability only. */
+  imagePaths?: CameraImagePaths;
   /**
    * Server clock time right after the scale read settled (or gave up) —
    * i.e. when the weighing itself finished, not when the truck crossed
@@ -190,6 +195,7 @@ function cameraRawPayload(
     cameraId: input.cameraId,
     timestamp: input.timestamp,
     ...input.readQuality,
+    imagePaths: input.imagePaths,
   };
 }
 

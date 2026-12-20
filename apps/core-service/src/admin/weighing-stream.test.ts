@@ -14,6 +14,7 @@ import type { DriverSignalAdapter, DriverSignalStatus } from '../driver-signal/t
 import type { PrintClient } from '../printing/print-client.js';
 
 let dbPath: string;
+let cameraImagesDir: string;
 let sqlite: ReturnType<typeof createDb>['sqlite'];
 let db: Db;
 let app: FastifyInstance;
@@ -56,6 +57,7 @@ function createFakePrintClient(): PrintClient {
 
 beforeEach(async () => {
   dbPath = path.join(os.tmpdir(), `tare-weighing-stream-test-${randomUUID()}.sqlite`);
+  cameraImagesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tare-camera-images-'));
   const created = createDb(dbPath);
   db = created.db;
   sqlite = created.sqlite;
@@ -73,6 +75,7 @@ beforeEach(async () => {
     // 2-minute minTicketDurationMs default — see
     // docs/plans/2026-12-10-min-ticket-duration-plan.md.
     ticketConfig: { reweighWindowMs: 2 * 60 * 60 * 1000, plateDeductionWindowMs: 24 * 60 * 60 * 1000, minTicketDurationMs: 0 },
+    cameraImagesDir,
   });
   await app.listen({ port: 0, host: '127.0.0.1' });
   const address = app.server.address();
@@ -86,6 +89,7 @@ afterEach(async () => {
   for (const suffix of ['', '-wal', '-shm']) {
     fs.rmSync(dbPath + suffix, { force: true });
   }
+  fs.rmSync(cameraImagesDir, { recursive: true, force: true });
 });
 
 async function loginCookie(): Promise<string> {

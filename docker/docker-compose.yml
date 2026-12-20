@@ -19,8 +19,13 @@ services:
     environment:
       PORT: 3000
       DB_PATH: /app/data/tare.sqlite
+      # Fixed in-container path — the host-side folder it's bind-mounted
+      # to below (which can be anywhere on this PC, including outside the
+      # repo) is controlled by CAMERA_IMAGES_HOST_DIR in ../.env instead.
+      CAMERA_IMAGES_DIR: /app/camera-images
     volumes:
       - ../data:/app/data
+      - ${CAMERA_IMAGES_HOST_DIR:-../data/camera-images}:/app/camera-images
     # Required, not optional: ADMIN_SESSION_SECRET (and in a real install,
     # SCALE_HOST/PORT pointing at apps/scale-bridge) have no safe default.
     # Copy .env.example to ../.env and fill it in before `docker compose up`.

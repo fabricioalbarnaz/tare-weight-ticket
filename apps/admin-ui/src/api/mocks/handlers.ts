@@ -1,4 +1,6 @@
 import { http, HttpResponse } from 'msw';
+import sampleEntryImageUrl from './fixtures/plate-images/sample-entry.jpg?url';
+import sampleExitImageUrl from './fixtures/plate-images/sample-exit.jpg?url';
 import type {
   AssignConjuntoPayload,
   ChangePasswordPayload,
@@ -245,6 +247,28 @@ export const handlers = [
       .filter((a) => a.ticketId === id)
       .sort((a, b) => b.id - a.id);
     return HttpResponse.json({ ticket, auditLog });
+  }),
+
+  // No real camera images exist in the mock fixtures for most tickets —
+  // always 404 there, same as the real backend when no image was saved for
+  // that leg. The <img> element on the ticket detail page already hides
+  // itself on a failed load, so this is enough to exercise that fallback in
+  // mock mode. One fixture (plate LMN0011, the "historical" ticket) is the
+  // exception: it serves two generated placeholder JPEGs for both legs, so
+  // the feature itself can be checked visually with `npm run dev` in mock
+  // mode — visit /tickets/5.
+  http.get(`${BASE}/tickets/:id/images/:leg`, async ({ params }) => {
+    // Binary image bytes don't fit msw's typed HttpResponse<string> helpers
+    // used elsewhere in this file, so this handler builds plain Response
+    // objects throughout instead of reusing unauthorized()/notFound().
+    if (!requireAuth()) return new Response('Unauthorized', { status: 401 });
+    const ticket = store.tickets.find((t) => t.id === Number(params.id));
+    if (ticket?.plate === 'LMN0011') {
+      const imageUrl = params.leg === 'entry' ? sampleEntryImageUrl : sampleExitImageUrl;
+      const bytes = await fetch(imageUrl).then((r) => r.arrayBuffer());
+      return new Response(bytes, { headers: { 'Content-Type': 'image/jpeg' } });
+    }
+    return new Response('No image saved for this leg', { status: 404 });
   }),
 
   http.post(`${BASE}/tickets`, async ({ request }) => {

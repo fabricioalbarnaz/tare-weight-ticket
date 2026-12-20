@@ -122,6 +122,7 @@
     "closedByDeduction": "Closed automatically by plate-misread deduction — the exit camera read \"{{misreadPlate}}\", one character off this ticket's plate. Double-check it.",
     "closedByDeductionPlateCorrected": "The entry plate was corrected from \"{{correctedFromPlate}}\" to \"{{correctedToPlate}}\" — the exit reading was more confident at the differing character (or matched a recognized plate format) than the original entrance reading.",
     "closedViaTareByDeduction": "Resolved via this internal truck's tare — the camera read \"{{misreadPlate}}\", one character off its registered plate. Double-check it.",
+    "licensePlatePhoto": "License plate photo",
     "auditTrail": "Audit trail"
   },
   "unresolvedEvents": {

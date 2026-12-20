@@ -15,6 +15,7 @@ import type { DriverSignalAdapter, DriverSignalStatus } from '../driver-signal/t
 import type { PrintClient } from '../printing/print-client.js';
 
 let dbPath: string;
+let cameraImagesDir: string;
 let sqlite: ReturnType<typeof createDb>['sqlite'];
 let db: Db;
 let repo: TicketRepository;
@@ -60,6 +61,7 @@ function createFakePrintClient(): PrintClient {
 
 beforeEach(() => {
   dbPath = path.join(os.tmpdir(), `tare-admin-routes-test-${randomUUID()}.sqlite`);
+  cameraImagesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tare-camera-images-'));
   const created = createDb(dbPath);
   db = created.db;
   sqlite = created.sqlite;
@@ -76,6 +78,7 @@ beforeEach(() => {
     driverSignalAdapter: createFakeDriverSignalAdapter(),
     printClient: createFakePrintClient(),
     adminSessionSecret: 'a'.repeat(32),
+    cameraImagesDir,
   });
 });
 
@@ -84,6 +87,7 @@ afterEach(() => {
   for (const suffix of ['', '-wal', '-shm']) {
     fs.rmSync(dbPath + suffix, { force: true });
   }
+  fs.rmSync(cameraImagesDir, { recursive: true, force: true });
 });
 
 async function loginCookie(username = 'admin', password = 'correct-password'): Promise<string> {
@@ -264,6 +268,72 @@ describe('GET /api/admin/tickets/:id', () => {
   it('returns 404 for an unknown ticket', async () => {
     const cookie = await loginCookie();
     const response = await app.inject({ method: 'GET', url: '/api/admin/tickets/999999', headers: { cookie } });
+    expect(response.statusCode).toBe(404);
+  });
+});
+
+describe('GET /api/admin/tickets/:id/images/:leg', () => {
+  it('serves the entry license-plate image saved for the ticket', async () => {
+    const cookie = await loginCookie();
+    const ticket = createOpenTicket('IMG0001');
+    const imagePath = path.join(cameraImagesDir, 'fake-license-plate.jpg');
+    const jpegBytes = Buffer.from('fake-jpeg-bytes');
+    fs.writeFileSync(imagePath, jpegBytes);
+    repo.recordRawEvent(
+      'camera_entrance',
+      { rawPlate: 'IMG0001', imagePaths: { licensePlatePicture: imagePath } },
+      ticket.id,
+    );
+
+    const response = await app.inject({
+      method: 'GET',
+      url: `/api/admin/tickets/${ticket.id}/images/entry`,
+      headers: { cookie },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['content-type']).toBe('image/jpeg');
+    expect(response.rawPayload).toEqual(jpegBytes);
+  });
+
+  it('returns 404 when no image was saved for that leg', async () => {
+    const cookie = await loginCookie();
+    const ticket = createOpenTicket('IMG0002');
+
+    const response = await app.inject({
+      method: 'GET',
+      url: `/api/admin/tickets/${ticket.id}/images/exit`,
+      headers: { cookie },
+    });
+
+    expect(response.statusCode).toBe(404);
+  });
+
+  it('returns 404 when the recorded path no longer exists on disk', async () => {
+    const cookie = await loginCookie();
+    const ticket = createOpenTicket('IMG0003');
+    repo.recordRawEvent(
+      'camera_entrance',
+      { rawPlate: 'IMG0003', imagePaths: { licensePlatePicture: path.join(cameraImagesDir, 'missing.jpg') } },
+      ticket.id,
+    );
+
+    const response = await app.inject({
+      method: 'GET',
+      url: `/api/admin/tickets/${ticket.id}/images/entry`,
+      headers: { cookie },
+    });
+
+    expect(response.statusCode).toBe(404);
+  });
+
+  it('returns 404 for an unknown ticket', async () => {
+    const cookie = await loginCookie();
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/admin/tickets/999999/images/entry',
+      headers: { cookie },
+    });
     expect(response.statusCode).toBe(404);
   });
 });

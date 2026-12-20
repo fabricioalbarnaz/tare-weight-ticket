@@ -10,6 +10,7 @@ import type { PlateNormalizationConfig } from '../domain/plate-normalization-con
 import type { SystemConfigRepository } from '../system-config/repository.js';
 import { parseAnprXml, type AnprXmlEvent } from './anpr-xml.js';
 import { normalizeCameraPayload, type NormalizedCameraEvent } from './normalize.js';
+import { saveCameraImages, type CameraImageField } from './image-storage.js';
 import type { WeighingEvents } from './weighing-events.js';
 
 export interface CameraRoutesOptions {
@@ -38,12 +39,16 @@ export interface CameraRoutesOptions {
   duplicatePlateDebounceMs: number;
   /** How soon after a ticket's entryAt an exit reading may close it — see `checkTooSoonAfterEntry`. */
   minTicketDurationMs: number;
+  /** Base folder the three camera JPEGs are saved under — see `camera/image-storage.ts`. */
+  imagesDir: string;
   recordRawEvent: (source: RawEventSource, rawPayload: unknown) => void;
   /** Narrates each reading for the Admin UI's live weighing panel — see docs/plans/2026-11-05-operator-live-weighing-panel.md. */
   weighingEvents: WeighingEvents;
 }
 
 const ANPR_XML_FIELD_NAME = 'anpr.xml';
+
+const IMAGE_FIELD_NAMES: readonly CameraImageField[] = ['detectionPicture', 'featurePicture', 'licensePlatePicture'];
 
 /** How much of an unusable `anpr.xml` part to put in the log line. */
 const IGNORED_XML_LOG_CHARS = 500;
@@ -52,14 +57,18 @@ const IGNORED_XML_LOG_CHARS = 500;
  * The real camera push is `multipart/form-data`: one `anpr.xml` part (the
  * event metadata this system cares about) plus three JPEG parts
  * (`detectionPicture`/`featurePicture`/`licensePlatePicture`), per the
- * real capture in the master plan §7 item 3. The JPEGs are drained (so the
- * request body is fully consumed) and discarded — nothing in this system
- * stores images today. `xml` is `null` if there was no `anpr.xml` part;
+ * real capture in the master plan §7 item 3. Every part is read into a
+ * buffer (so the request body is fully consumed either way); the three
+ * JPEGs are returned to the caller, which saves them via
+ * `image-storage.ts`. `xml` is `null` if there was no `anpr.xml` part;
  * `fieldNames` lists every part received (for logging an unusable push).
  */
-async function readAnprXmlPart(request: FastifyRequest): Promise<{ xml: string | null; fieldNames: string[] }> {
+async function readAnprPushParts(
+  request: FastifyRequest,
+): Promise<{ xml: string | null; fieldNames: string[]; images: Partial<Record<CameraImageField, Buffer>> }> {
   let xml: string | null = null;
   const fieldNames: string[] = [];
+  const images: Partial<Record<CameraImageField, Buffer>> = {};
 
   for await (const part of request.parts()) {
     fieldNames.push(part.fieldname);
@@ -67,11 +76,13 @@ async function readAnprXmlPart(request: FastifyRequest): Promise<{ xml: string |
       const buffer = await part.toBuffer();
       if (part.fieldname === ANPR_XML_FIELD_NAME) {
         xml = buffer.toString('utf8');
+      } else if ((IMAGE_FIELD_NAMES as string[]).includes(part.fieldname)) {
+        images[part.fieldname as CameraImageField] = buffer;
       }
     }
   }
 
-  return { xml, fieldNames };
+  return { xml, fieldNames, images };
 }
 
 /**
@@ -100,22 +111,23 @@ function ignoreUnusablePush(
 }
 
 /**
- * Reads and parses the push's `anpr.xml`. Returns `null` (and has already
- * replied via `ignoreUnusablePush`) when the push isn't a usable ANPR event.
+ * Reads and parses the push's `anpr.xml`, alongside whichever of the three
+ * camera images were present. Returns `null` (and has already replied via
+ * `ignoreUnusablePush`) when the push isn't a usable ANPR event.
  */
 async function readAnprEvent(
   request: FastifyRequest,
   reply: FastifyReply,
   direction: 'entrance' | 'exit',
-): Promise<AnprXmlEvent | null> {
-  const { xml, fieldNames } = await readAnprXmlPart(request);
+): Promise<{ event: AnprXmlEvent; images: Partial<Record<CameraImageField, Buffer>> } | null> {
+  const { xml, fieldNames, images } = await readAnprPushParts(request);
   if (xml === null) {
     ignoreUnusablePush(request, reply, direction, `missing "${ANPR_XML_FIELD_NAME}" part`, fieldNames, null);
     return null;
   }
 
   try {
-    return parseAnprXml(xml);
+    return { event: parseAnprXml(xml), images };
   } catch (err) {
     ignoreUnusablePush(request, reply, direction, (err as Error).message, fieldNames, xml);
     return null;
@@ -227,6 +239,7 @@ function checkPostReleaseDebounce(
     discarded: 'post_release_debounce',
     msSinceLastExit,
     ...event.readQuality,
+    imagePaths: event.imagePaths,
   });
   reply.send({ kind: 'reading_debounced' });
   return true;
@@ -278,6 +291,7 @@ function checkDuplicatePlateRead(
     discarded: 'duplicate_plate_read',
     msSinceLastSameDirectionRead,
     ...event.readQuality,
+    imagePaths: event.imagePaths,
   });
   reply.send({ kind: 'reading_duplicate' });
   return true;
@@ -325,6 +339,7 @@ function checkConcurrentSamePlate(
     triggeredAt,
     discarded: 'concurrent_reading_same_plate',
     ...event.readQuality,
+    imagePaths: event.imagePaths,
   });
   reply.send({ kind: 'reading_concurrent_same_plate' });
   return true;
@@ -364,6 +379,7 @@ function checkPreempted(
     waitedMs: scaleResult.waitedMs,
     attemptsUsed: scaleResult.attemptsUsed,
     ...event.readQuality,
+    imagePaths: event.imagePaths,
   });
   reply.send({ kind: 'reading_preempted' });
   return true;
@@ -408,6 +424,7 @@ function checkNoResolvableExitCandidate(
     triggeredAt,
     discarded: 'no_matching_ticket_for_exit',
     ...event.readQuality,
+    imagePaths: event.imagePaths,
   });
   reply.send({ kind: 'reading_no_matching_ticket' });
   return true;
@@ -456,6 +473,7 @@ function checkTooSoonAfterEntry(
     discarded: 'too_soon_after_entry',
     msSinceEntry,
     ...event.readQuality,
+    imagePaths: event.imagePaths,
   });
   reply.send({ kind: 'reading_too_soon_after_entry' });
   return true;
@@ -477,10 +495,25 @@ export function registerCameraRoutes(app: FastifyInstance, options: CameraRoutes
     // its clock isn't kept in sync with the server.
     const triggeredAt = new Date();
 
-    const anprEvent = await readAnprEvent(request, reply, 'entrance');
-    if (anprEvent === null) return;
+    const anprResult = await readAnprEvent(request, reply, 'entrance');
+    if (anprResult === null) return;
 
-    const event = applyPlateNormalization(options, request, 'entrance', normalizeCameraPayload(anprEvent));
+    const normalizedEvent = applyPlateNormalization(
+      options,
+      request,
+      'entrance',
+      normalizeCameraPayload(anprResult.event),
+    );
+    const imagePaths = await saveCameraImages(
+      options.imagesDir,
+      'entrance',
+      normalizedEvent.rawPlate,
+      anprResult.images,
+    ).catch((err: unknown) => {
+      request.log.warn({ err }, 'camera: failed to save camera images, continuing without them');
+      return {};
+    });
+    const event: NormalizedCameraEvent = { ...normalizedEvent, imagePaths };
     if (checkConcurrentSamePlate(options, request, reply, 'entrance', event, triggeredAt, inFlightPlates)) return;
     if (event.rawPlate !== '') inFlightPlates.add(event.rawPlate);
 
@@ -510,6 +543,7 @@ export function registerCameraRoutes(app: FastifyInstance, options: CameraRoutes
         cameraId: event.cameraId,
         timestamp: event.timestamp,
         readQuality: event.readQuality,
+        imagePaths: event.imagePaths,
         weighingFinishedAt,
         weightKg,
         weightCaptureFailed,
@@ -591,10 +625,25 @@ export function registerCameraRoutes(app: FastifyInstance, options: CameraRoutes
     // debounce-only, exitAt comes from weighingFinishedAt below.
     const triggeredAt = new Date();
 
-    const anprEvent = await readAnprEvent(request, reply, 'exit');
-    if (anprEvent === null) return;
+    const anprResult = await readAnprEvent(request, reply, 'exit');
+    if (anprResult === null) return;
 
-    const event = applyPlateNormalization(options, request, 'exit', normalizeCameraPayload(anprEvent));
+    const normalizedEvent = applyPlateNormalization(
+      options,
+      request,
+      'exit',
+      normalizeCameraPayload(anprResult.event),
+    );
+    const imagePaths = await saveCameraImages(
+      options.imagesDir,
+      'exit',
+      normalizedEvent.rawPlate,
+      anprResult.images,
+    ).catch((err: unknown) => {
+      request.log.warn({ err }, 'camera: failed to save camera images, continuing without them');
+      return {};
+    });
+    const event: NormalizedCameraEvent = { ...normalizedEvent, imagePaths };
     if (checkConcurrentSamePlate(options, request, reply, 'exit', event, triggeredAt, inFlightPlates)) return;
     if (event.rawPlate !== '') inFlightPlates.add(event.rawPlate);
 
@@ -622,6 +671,7 @@ export function registerCameraRoutes(app: FastifyInstance, options: CameraRoutes
         cameraId: event.cameraId,
         timestamp: event.timestamp,
         readQuality: event.readQuality,
+        imagePaths: event.imagePaths,
         weighingFinishedAt,
         weightKg,
         weightCaptureFailed,

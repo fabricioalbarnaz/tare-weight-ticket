@@ -182,6 +182,13 @@ export interface TicketRepository {
    */
   listTimelineEvents(query: ListTimelineEventsQuery): Paginated<TimelineEntry>;
   findAuditLogByTicketId(ticketId: number): TicketAuditLogEntry[];
+  /**
+   * Every raw event linked to this ticket (`camera_entrance`/`camera_exit`/
+   * `scale`), oldest first. Used by the Admin UI's ticket detail page to
+   * find the camera images (`raw_payload.imagePaths`) saved for this
+   * ticket's entry/exit leg — see `camera/image-storage.ts`.
+   */
+  findRawEventsByTicketId(ticketId: number): RawEvent[];
   /** Timestamp of the most recent raw event received from this source, or null if none ever arrived. */
   findLastEventTimestamp(source: RawEventSource): Date | null;
   /**
@@ -512,6 +519,10 @@ export function createTicketRepository(db: Db, events: TicketEvents = createTick
         .where(eq(ticketAuditLog.ticketId, ticketId))
         .orderBy(desc(ticketAuditLog.id))
         .all();
+    },
+
+    findRawEventsByTicketId(ticketId) {
+      return db.select().from(rawEvents).where(eq(rawEvents.linkedTicketId, ticketId)).orderBy(rawEvents.id).all();
     },
 
     findMostRecentExitAt() {

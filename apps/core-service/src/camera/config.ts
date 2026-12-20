@@ -18,6 +18,15 @@ export interface CameraConfig {
    * (two entrances, or two exits, for the *same* plate), not global.
    */
   duplicatePlateDebounceMs: number;
+  /**
+   * Where the three JPEGs (`detectionPicture`/`featurePicture`/
+   * `licensePlatePicture`) from every camera push are saved — see
+   * `camera/image-storage.ts`. This is always a path inside the
+   * core-service container; reaching a folder outside the container (e.g.
+   * on the Windows host) requires a matching bind mount in
+   * `docker/docker-compose.yml`, the same way `DB_PATH`/`../data` works.
+   */
+  imagesDir: string;
 }
 
 export function loadCameraConfig(env: NodeJS.ProcessEnv = process.env): CameraConfig {
@@ -32,5 +41,6 @@ export function loadCameraConfig(env: NodeJS.ProcessEnv = process.env): CameraCo
       env.CAMERA_DUPLICATE_PLATE_DEBOUNCE_MS,
       120000,
     ),
+    imagesDir: env.CAMERA_IMAGES_DIR ?? './data/camera-images',
   };
 }

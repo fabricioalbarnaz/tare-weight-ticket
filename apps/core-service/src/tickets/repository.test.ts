@@ -868,6 +868,37 @@ describe('TicketRepository', () => {
     });
   });
 
+  describe('findRawEventsByTicketId', () => {
+    it('returns raw events linked to a ticket, oldest first', () => {
+      const ticket = repo.create({
+        plate: 'RAW0001',
+        entryAt: new Date(),
+        entryWeightKg: 1000,
+        entryCameraId: 'cam-1',
+        entryCaptureFailed: false,
+      });
+      repo.recordRawEvent('camera_entrance', { rawPlate: 'RAW0001' }, ticket.id);
+      repo.recordRawEvent('scale', { direction: 'entrance', weightKg: 1000 }, ticket.id);
+      repo.recordRawEvent('camera_entrance', { rawPlate: 'OTHER01' });
+
+      const events = repo.findRawEventsByTicketId(ticket.id);
+
+      expect(events.map((e) => e.source)).toEqual(['camera_entrance', 'scale']);
+    });
+
+    it('returns an empty array for a ticket with no linked raw events', () => {
+      const ticket = repo.create({
+        plate: 'RAW0002',
+        entryAt: new Date(),
+        entryWeightKg: 1000,
+        entryCameraId: 'cam-1',
+        entryCaptureFailed: false,
+      });
+
+      expect(repo.findRawEventsByTicketId(ticket.id)).toEqual([]);
+    });
+  });
+
   describe('findLastEventTimestamp', () => {
     it('returns null when no event from that source has ever arrived', () => {
       expect(repo.findLastEventTimestamp('camera_entrance')).toBeNull();

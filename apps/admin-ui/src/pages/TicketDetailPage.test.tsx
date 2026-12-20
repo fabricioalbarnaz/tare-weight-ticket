@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { renderApp } from '../test-utils';
 import { loginAsAdmin, loginAsOperator } from '../test-helpers';
@@ -136,6 +136,27 @@ describe('TicketDetailPage', () => {
 
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: /ticket #1002/i }).textContent).toContain('OPFIXED1');
+    });
+  });
+
+  it('shows a license-plate photo pointing at the images endpoint, and hides it if it fails to load', async () => {
+    renderApp({ route: '/tickets/2' });
+    await loginAsAdmin();
+
+    await screen.findByRole('heading', { name: /ticket #1002/i });
+
+    const images = screen.getAllByRole('img', { name: /license plate photo/i });
+    expect(images).toHaveLength(2);
+    expect(images[0]).toHaveAttribute('src', '/api/admin/tickets/2/images/entry');
+    expect(images[1]).toHaveAttribute('src', '/api/admin/tickets/2/images/exit');
+
+    // The mock backend has no real camera images (see
+    // apps/admin-ui/src/api/mocks/handlers.ts), so every load fails —
+    // each <img> should disappear instead of showing a broken-image icon.
+    fireEvent.error(images[0]!);
+    fireEvent.error(images[1]!);
+    await waitFor(() => {
+      expect(screen.queryAllByRole('img', { name: /license plate photo/i })).toHaveLength(0);
     });
   });
 
