@@ -79,9 +79,23 @@ behind each one.
 Then:
 
 ```
-docker compose -f docker/docker-compose.yml build
-docker compose -f docker/docker-compose.yml up -d
+docker compose --env-file .env -f docker/docker-compose.yml build
+docker compose --env-file .env -f docker/docker-compose.yml up -d
 ```
+
+`--env-file .env` is required, not optional, when running from the repo
+root like this — without it, Compose resolves its own "project directory"
+(used to find the top-level `.env` for `${...}` substitution inside
+`docker-compose.yml`, e.g. `CAMERA_IMAGES_HOST_DIR` above) from the
+*compose file's* directory (`docker/`), not the repo root, so it silently
+never finds `../. env` and falls back to every `${VAR:-default}` default —
+**confirmed in production 2026-12-20**: `CAMERA_IMAGES_HOST_DIR` set in
+`.env` was silently ignored (mounted the default `../data/camera-images`
+every time) until `--env-file .env` was added. This is unrelated to the
+service's own `env_file: ../.env` entry in `docker-compose.yml`, which
+only loads vars into the *container's* runtime environment and was never
+the problem — Compose does not use `env_file:`-referenced files for its
+own YAML-level substitution.
 
 `docker compose ... up` refuses to start if `.env` is missing, and the
 container reports Docker-native `healthy`/`unhealthy` via `GET /health`
@@ -142,7 +156,7 @@ So `core-service` comes back up after a reboot with no one logged in:
   admin user first via `npm run db:seed-admin --workspace=@tare/core-service`
   if this is a fresh database). **If you seed the admin user while the
   container is already up**, restart the container afterward
-  (`docker compose -f docker/docker-compose.yml restart core-service`) —
+  (`docker compose --env-file .env -f docker/docker-compose.yml restart core-service`) —
   confirmed on-site 2026-10-24: the already-running container's SQLite
   connection didn't see the newly-inserted row (login kept 401ing with a
   verified-correct password) until the container was restarted and opened

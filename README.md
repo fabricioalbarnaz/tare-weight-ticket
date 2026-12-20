@@ -72,9 +72,16 @@ npm run test:e2e --workspace=@tare/admin-ui
 
 ```
 cp .env.example .env
-docker compose -f docker/docker-compose.yml build
-docker compose -f docker/docker-compose.yml up
+docker compose --env-file .env -f docker/docker-compose.yml build
+docker compose --env-file .env -f docker/docker-compose.yml up
 ```
+
+`--env-file .env` is required here, not optional — without it Compose
+looks for `.env` relative to `docker/` (the compose file's own directory),
+not the repo root, and silently falls back to every `${VAR:-default}`
+default in `docker-compose.yml` instead of erroring. See
+`docs/runbooks/per-pc-deployment.md` for the production incident this was
+found from.
 
 This only runs `core-service`. `apps/print-bridge` and `apps/scale-bridge`
 are native Windows processes, started separately — see

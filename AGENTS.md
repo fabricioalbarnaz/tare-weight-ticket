@@ -21,7 +21,7 @@ Use Node 24 (`.nvmrc`). Install dependencies with `npm ci` in a supported enviro
 - `npm run format`: apply Prettier repository-wide; review the diff.
 - `npm run dev --workspace=@tare/admin-ui`: start Vite with MSW mocks by default.
 - `npm run dev --workspace=@tare/core-service`: start the backend watcher.
-- `docker compose -f docker/docker-compose.yml up --build`: build and run the container stack.
+- `docker compose --env-file .env -f docker/docker-compose.yml up --build`: build and run the container stack (`--env-file .env` matters — see `docs/runbooks/per-pc-deployment.md`).
 
 On this Windows development machine, follow `CLAUDE.md`'s disposable Linux-container verification workflow: native `better-sqlite3` installation requires Python, make, and g++.
 

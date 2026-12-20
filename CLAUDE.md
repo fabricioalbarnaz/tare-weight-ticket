@@ -919,6 +919,55 @@ to any production install** — and since the earlier (broken) version of
 this feature was *also* never committed or deployed, no production
 install has ever actually saved a camera image under either version.
 
+**Fix (2026-12-20): `docker compose up`/`build` run from the repo root
+without `--env-file .env` silently ignores the root `.env` for every
+`${VAR:-default}` substitution inside `docker-compose.yml`.** Found while
+pointing `CAMERA_IMAGES_HOST_DIR` at a dedicated folder outside the repo
+(`C:/Users/Expedicao/Documents/EixoLinkData/images`, at the user's
+request) — the documented command
+(`docker compose -f docker/docker-compose.yml up -d`, from
+`docs/runbooks/per-pc-deployment.md`/`README.md`/`AGENTS.md`) kept
+mounting the default `../data/camera-images` instead, with no error or
+warning. Root cause: Compose resolves its own "project directory" (where
+it looks for a top-level `.env` to populate `${...}` substitution in the
+compose YAML) from the directory of the first `-f` file — `docker/` here,
+not the repo root — so it never found `../.env`'s value. This is entirely
+separate from the service's own `env_file: ../.env` entry, which only
+loads vars into the *container's* runtime environment and was never
+broken; Compose does not consult `env_file:`-referenced files for its own
+YAML-level substitution. Fixed by adding `--env-file .env` to every
+documented invocation (`per-pc-deployment.md`, `README.md`, `AGENTS.md`);
+confirmed by inspecting the recreated container's actual mount
+(`docker inspect ... .Mounts`) before and after adding the flag. The
+one-time dated `scripts/restart-core-service-20261214.ps1` was **not**
+updated — it already ran and self-deleted its own scheduled task, so it's
+committed for the record only, same as the other dated one-time scripts;
+it happened to only ever need the default-valued vars from
+`docker-compose.yml`'s own `environment:` block, not a `.env`-driven
+`${...}` substitution, so this bug didn't actually affect what it did on
+2026-12-14.
+
+**Redeploy (2026-12-20):** the camera-image-saving feature, the ticket
+detail license-plate photo, and the `pictureInfoList`-matching fix above
+(commits `b531093`/`e73bdd5`/`419ab93`-area — no schema change) were
+deployed to this production install for the first time, together with
+`CAMERA_IMAGES_HOST_DIR` now set to
+`C:/Users/Expedicao/Documents/EixoLinkData/images` in `.env` (at the
+user's request, so the images live in a dedicated Documents folder rather
+than the repo's own `data/` directory). Verified via `lint`/`typecheck`/
+`test`/`build` run natively on Windows (core-service 545/545, no flake
+this run; lint clean except the already-documented pre-existing
+`.scratch-query.js` errors). Live `tare.sqlite` backed up online
+(`better-sqlite3` `.backup()`, `integrity_check` ok) to
+`data/backup-before-rebuild-20261220/tare.online-backup.sqlite` and the
+prior image tagged `docker-core-service:rollback-20261220` before
+rebuilding. Post-deploy: container healthy, `/health` 200, ticket count
+unchanged (1599 / last id 1604), the `/app/camera-images` mount confirmed
+pointing at the Documents folder (`docker inspect`), no errors in startup
+logs. The folder had to be created by hand first
+(`New-Item`/`mkdir -p`) — Docker Desktop did not auto-create it on this
+install.
+
 `npm run lint`, `npm run typecheck`, `npm run test`, and `npm run build` all
 passed from the repo root as of the last phases merged; re-verify rather
 than trusting this note once new work lands.
