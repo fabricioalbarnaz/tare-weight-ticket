@@ -55,20 +55,26 @@ const IGNORED_XML_LOG_CHARS = 500;
 
 /**
  * The real camera push is `multipart/form-data`: one `anpr.xml` part (the
- * event metadata this system cares about) plus three JPEG parts
- * (`detectionPicture`/`featurePicture`/`licensePlatePicture`), per the
- * real capture in the master plan §7 item 3. Every part is read into a
- * buffer (so the request body is fully consumed either way); the three
- * JPEGs are returned to the caller, which saves them via
- * `image-storage.ts`. `xml` is `null` if there was no `anpr.xml` part;
- * `fieldNames` lists every part received (for logging an unusable push).
+ * event metadata this system cares about) plus three JPEG parts. The three
+ * image parts' own field names are **not** `detectionPicture`/
+ * `featurePicture`/`licensePlatePicture` — they're GUID-looking strings
+ * (e.g. `GU4696184812578325835722`), confirmed by a real capture from this
+ * install (docs/runbooks/hikvision-anpr-raw-payload-example.md, superseding
+ * the master plan §7 item 3 desk-research capture this system was
+ * originally built against). Every part is read into a buffer (so the
+ * request body is fully consumed either way); every non-XML file part is
+ * returned keyed by its own field name, for the caller to re-key by
+ * picture type once it has parsed `anpr.xml`'s `pictureInfoList` (the only
+ * place that mapping exists). `xml` is `null` if there was no `anpr.xml`
+ * part; `fieldNames` lists every part received (for logging an unusable
+ * push).
  */
 async function readAnprPushParts(
   request: FastifyRequest,
-): Promise<{ xml: string | null; fieldNames: string[]; images: Partial<Record<CameraImageField, Buffer>> }> {
+): Promise<{ xml: string | null; fieldNames: string[]; fileParts: Map<string, Buffer> }> {
   let xml: string | null = null;
   const fieldNames: string[] = [];
-  const images: Partial<Record<CameraImageField, Buffer>> = {};
+  const fileParts = new Map<string, Buffer>();
 
   for await (const part of request.parts()) {
     fieldNames.push(part.fieldname);
@@ -76,13 +82,33 @@ async function readAnprPushParts(
       const buffer = await part.toBuffer();
       if (part.fieldname === ANPR_XML_FIELD_NAME) {
         xml = buffer.toString('utf8');
-      } else if ((IMAGE_FIELD_NAMES as string[]).includes(part.fieldname)) {
-        images[part.fieldname as CameraImageField] = buffer;
+      } else {
+        fileParts.set(part.fieldname, buffer);
       }
     }
   }
 
-  return { xml, fieldNames, images };
+  return { xml, fieldNames, fileParts };
+}
+
+/**
+ * Re-keys the non-XML file parts (keyed by their own GUID-looking field
+ * name) by picture type, using `anpr.xml`'s own `pictureInfoList` as the
+ * only source of that mapping (`pId` is the field name, `type` is which
+ * picture it is) — see `readAnprPushParts`.
+ */
+function matchImagesToParts(
+  event: AnprXmlEvent,
+  fileParts: Map<string, Buffer>,
+): Partial<Record<CameraImageField, Buffer>> {
+  const images: Partial<Record<CameraImageField, Buffer>> = {};
+  for (const { pId, type } of event.pictureInfoList) {
+    const buffer = fileParts.get(pId);
+    if (buffer && (IMAGE_FIELD_NAMES as string[]).includes(type)) {
+      images[type as CameraImageField] = buffer;
+    }
+  }
+  return images;
 }
 
 /**
@@ -120,14 +146,15 @@ async function readAnprEvent(
   reply: FastifyReply,
   direction: 'entrance' | 'exit',
 ): Promise<{ event: AnprXmlEvent; images: Partial<Record<CameraImageField, Buffer>> } | null> {
-  const { xml, fieldNames, images } = await readAnprPushParts(request);
+  const { xml, fieldNames, fileParts } = await readAnprPushParts(request);
   if (xml === null) {
     ignoreUnusablePush(request, reply, direction, `missing "${ANPR_XML_FIELD_NAME}" part`, fieldNames, null);
     return null;
   }
 
   try {
-    return { event: parseAnprXml(xml), images };
+    const event = parseAnprXml(xml);
+    return { event, images: matchImagesToParts(event, fileParts) };
   } catch (err) {
     ignoreUnusablePush(request, reply, direction, (err as Error).message, fieldNames, xml);
     return null;

@@ -16,13 +16,25 @@ export interface AnprXmlEvent {
   plateCharBelieve: number[];
   direction: string;
   country: string;
+  /**
+   * Maps each of the three JPEG multipart parts' field name (`pId`) to
+   * which picture it is (`detectionPicture`/`featurePicture`/
+   * `licensePlatePicture`) — the real camera does **not** use those names
+   * as the multipart field name itself (it's a GUID-looking string, e.g.
+   * `GU4696184812578325835722`); this list is the only way to tell them
+   * apart. See docs/runbooks/hikvision-anpr-raw-payload-example.md.
+   */
+  pictureInfoList: { pId: string; type: string }[];
 }
 
 // `parseTagValue` (fast-xml-parser's default) turns numeric-looking tag
 // text into JS numbers, e.g. a `<deviceID>88</deviceID>` becomes `88` not
 // `"88"` — handled below by accepting number for the numeric-looking
 // fields and coercing back to the type this system actually wants.
-const parser = new XMLParser();
+// `isArray` forces `pictureInfo` to always parse as an array (the real
+// payload always has 3, but a future/cropped push with 0 or 1 shouldn't
+// silently turn it into a bare object instead).
+const parser = new XMLParser({ isArray: (name) => name === 'pictureInfo' });
 
 /**
  * Throws only when the XML doesn't parse or is missing `deviceID`/
@@ -58,6 +70,18 @@ export function parseAnprXml(xml: string): AnprXmlEvent {
     .map((value) => Number(value))
     .filter((value) => !Number.isNaN(value));
 
+  const pictureInfoListRaw = anpr?.['pictureInfoList'] as Record<string, unknown> | undefined;
+  const pictureInfoRaw = pictureInfoListRaw?.['pictureInfo'];
+  const pictureInfoList = (Array.isArray(pictureInfoRaw) ? pictureInfoRaw : [])
+    .map((entry) => {
+      const info = entry as Record<string, unknown>;
+      return { pId: info['pId'], type: info['type'] };
+    })
+    .filter(
+      (entry): entry is { pId: string; type: string } =>
+        typeof entry.pId === 'string' && typeof entry.type === 'string',
+    );
+
   return {
     deviceId: String(deviceId),
     dateTime,
@@ -66,5 +90,6 @@ export function parseAnprXml(xml: string): AnprXmlEvent {
     plateCharBelieve,
     direction: typeof direction === 'string' ? direction : '',
     country: isStringOrNumber(country) ? String(country) : '',
+    pictureInfoList,
   };
 }

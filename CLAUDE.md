@@ -862,6 +862,63 @@ failure being the already-documented pre-existing `ConfigPage.test.tsx`
 `TicketDetailPage.test.tsx` image test passed). **Implemented and
 verified, not yet committed or deployed to any production install.**
 
+**Fix (2026-12-20): the camera-image-saving feature above never actually
+saved a real camera image — it matched the wrong field.** A new, real,
+unfiltered raw-payload capture from this install
+(`docs/runbooks/hikvision-anpr-raw-payload-example.md`) revealed that the
+three JPEG multipart parts' own field name is **not**
+`detectionPicture`/`featurePicture`/`licensePlatePicture` as both the
+master plan §7 item 3 desk-research capture and this system's own code
+assumed — it's a GUID-looking string (e.g.
+`GU4696184812578325835722`), different on every single push. The only
+place that GUID is ever tied to which picture it is is inside `anpr.xml`
+itself, in a `pictureInfoList` the system had never parsed at all
+(`<pictureInfo><pId>GU...</pId><type>licensePlatePicture</type></pictureInfo>`,
+one entry per image). Since `readAnprPushParts`
+(`camera/routes.ts`) matched multipart parts by comparing `fieldname`
+directly against that fixed three-name list, it could never match a real
+push — `images` came back `{}` every time, silently, with no error (the
+ticket/scale/signal/print flow is entirely unaffected by a missing
+image, by design, so nothing surfaced this in production or in any test,
+which all used literal field names matching the old, wrong assumption).
+
+Fixed by teaching `anpr-xml.ts` (`parseAnprXml`) to parse
+`pictureInfoList` into `{ pId, type }[]` (`isArray` forced for
+`pictureInfo`, so a push with 0 or 1 images doesn't collapse out of array
+form), and reworking `camera/routes.ts`: `readAnprPushParts` now buffers
+every non-`anpr.xml` file part keyed by its own (real, GUID) field name
+into a `Map`, with no attempt to classify them itself; a new
+`matchImagesToParts` runs after `anpr.xml` is parsed, re-keying that map
+by picture type using `pictureInfoList` as the only source of the
+mapping. `camera/routes.test.ts`'s `postCameraEvent` test helper now
+mirrors the real shape — fixed, arbitrary GUID-looking strings as the
+multipart field names, tied to their picture type via a `pictureInfoList`
+built into the posted `anpr.xml` by `anprXml()`'s own new parameter — and
+`anpr-xml.test.ts` gained two tests against the real capture's
+`pictureInfoList` shape (three entries, plus a single-entry case
+confirming the `isArray` forcing works). No change to `image-storage.ts`,
+`normalize.ts`, `session-service.ts`, or anything downstream of
+`images` — they already operated on a type-keyed map, which is exactly
+what reaches them now too; only how that map gets built changed. A new
+`camera/routes.test.ts` test — "still opens the ticket normally, with the
+driver signal, when saving the camera images fails" — confirms (at the
+user's explicit request to double-check this specific guarantee) that a
+real disk-write failure (replaces `imagesDir` with a plain file at the
+same path, so `saveCameraImages`'s `mkdir` fails deterministically even
+when the test runner is root) never blocks the ticket/scale/signal flow:
+the `saveCameraImages(...).catch(...)` already in both `routes.ts` handlers
+(predating this fix) only ever logs a warning and falls back to `{}`.
+Verified via the Alpine container: `build`/`typecheck` clean; `test`
+538/544 full run (the 6 failures being the same already-documented
+pre-existing container-load `beforeEach`/`createDb` hook-timeout flakes,
+including in `camera/routes.test.ts` itself — confirmed non-reproducing
+by re-running all 6 affected files in isolation, and `camera/routes.test.ts`
+specifically re-confirmed again afterward with the new resilience test
+added, 68/68). **Implemented and verified, not yet committed or deployed
+to any production install** — and since the earlier (broken) version of
+this feature was *also* never committed or deployed, no production
+install has ever actually saved a camera image under either version.
+
 `npm run lint`, `npm run typecheck`, `npm run test`, and `npm run build` all
 passed from the repo root as of the last phases merged; re-verify rather
 than trusting this note once new work lands.

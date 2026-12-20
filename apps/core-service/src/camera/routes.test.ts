@@ -124,13 +124,25 @@ afterEach(() => {
 });
 
 /**
- * Builds the `anpr.xml` text the real camera sends (see docs/plans master
- * plan §7 item 3) with just the fields this system reads. `plate: null`
- * omits `licensePlate` entirely, mirroring a camera event that fired with
- * no plate read at all.
+ * Builds the `anpr.xml` text the real camera sends (see
+ * docs/runbooks/hikvision-anpr-raw-payload-example.md for the real,
+ * confirmed capture this is based on) with just the fields this system
+ * reads. `plate: null` omits `licensePlate` entirely, mirroring a camera
+ * event that fired with no plate read at all. `pictureInfoList` mirrors
+ * the real camera's own field-name-to-picture-type map — see
+ * `postCameraEvent`.
  */
-function anprXml(options: { plate?: string | null; confidence?: number; deviceId?: string; charBelieve?: string }): string {
-  const { plate = 'ABC1234', confidence = 96, deviceId = '88', charBelieve } = options;
+function anprXml(options: {
+  plate?: string | null;
+  confidence?: number;
+  deviceId?: string;
+  charBelieve?: string;
+  pictureInfoList?: { pId: string; type: string }[];
+}): string {
+  const { plate = 'ABC1234', confidence = 96, deviceId = '88', charBelieve, pictureInfoList = [] } = options;
+  const pictureInfoXml = pictureInfoList
+    .map(({ pId, type }) => `<pictureInfo><pId>${pId}</pId><type>${type}</type></pictureInfo>`)
+    .join('');
   return `<EventNotificationAlert version="2.0" xmlns="http://www.isapi.org/ver20/XMLSchema">
   <dateTime>2026-01-01T08:00:00.000Z</dateTime>
   <deviceID>${deviceId}</deviceID>
@@ -138,6 +150,7 @@ function anprXml(options: { plate?: string | null; confidence?: number; deviceId
     ${plate === null ? '' : `<licensePlate>${plate}</licensePlate>`}
     <confidenceLevel>${confidence}</confidenceLevel>
     ${charBelieve === undefined ? '' : `<plateCharBelieve>${charBelieve}</plateCharBelieve>`}
+    ${pictureInfoList.length > 0 ? `<pictureInfoList>${pictureInfoXml}</pictureInfoList>` : ''}
   </ANPR>
 </EventNotificationAlert>`;
 }
@@ -183,6 +196,16 @@ async function buildMultipartBody(
   return { body, contentType };
 }
 
+// The real camera's three image parts use a GUID-looking field name, not
+// their picture type — `anpr.xml`'s own `pictureInfoList` is what maps one
+// to the other (see docs/runbooks/hikvision-anpr-raw-payload-example.md).
+// These fixed, arbitrary strings stand in for real GUIDs.
+const IMAGE_FIELD_IDS: Record<string, string> = {
+  detectionPicture: 'GU00000000000000000001',
+  featurePicture: 'GU00000000000000000002',
+  licensePlatePicture: 'GU00000000000000000003',
+};
+
 async function postCameraEvent(
   url: '/webhooks/camera/entrance' | '/webhooks/camera/exit',
   options: {
@@ -194,24 +217,34 @@ async function postCameraEvent(
     includeAllImages?: boolean;
   } = {},
 ) {
+  const pictureInfoList = options.includeAllImages
+    ? Object.entries(IMAGE_FIELD_IDS).map(([type, pId]) => ({ pId, type }))
+    : [];
   const parts = [
-    { fieldName: 'anpr.xml', content: anprXml(options), contentType: 'application/xml', filename: 'anpr.xml' },
+    {
+      fieldName: 'anpr.xml',
+      content: anprXml({ ...options, pictureInfoList }),
+      contentType: 'application/xml',
+      filename: 'anpr.xml',
+    },
   ];
   if (options.includeExtraJpegPart) {
     parts.push({
-      fieldName: 'detectionPicture',
+      // Deliberately not in pictureInfoList above, to prove an image part
+      // this system can't place is just ignored, not an error.
+      fieldName: 'GU46962021387411438028',
       content: 'not-a-real-jpeg',
       contentType: 'image/jpeg',
       filename: 'GU46962021387411438028',
     });
   }
   if (options.includeAllImages) {
-    for (const fieldName of ['detectionPicture', 'featurePicture', 'licensePlatePicture']) {
+    for (const [type, pId] of Object.entries(IMAGE_FIELD_IDS)) {
       parts.push({
-        fieldName,
-        content: `fake-${fieldName}-bytes`,
+        fieldName: pId,
+        content: `fake-${type}-bytes`,
         contentType: 'image/jpeg',
-        filename: `GU${fieldName}`,
+        filename: `${pId}.jpg`,
       });
     }
   }
@@ -284,6 +317,26 @@ describe('POST /webhooks/camera/entrance', () => {
       expect(fs.existsSync(imagePath)).toBe(true);
       expect(imagePath.startsWith(cameraImagesDir)).toBe(true);
     }
+  });
+
+  it('still opens the ticket normally, with the driver signal, when saving the camera images fails', async () => {
+    // Replaces the already-built app's imagesDir with a plain file at the
+    // same path, so saveCameraImages's mkdir fails deterministically (this
+    // works even when the test runner is root, unlike a chmod-based
+    // permission block) — proving a disk-write failure here never blocks
+    // the ticket/scale/signal flow, which is otherwise unrelated to it.
+    fs.rmSync(cameraImagesDir, { recursive: true, force: true });
+    fs.writeFileSync(cameraImagesDir, 'blocking the camera images directory');
+
+    const response = await postEntrance({ plate: 'IMGFAIL1', includeAllImages: true });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().kind).toBe('ticket_opened');
+    expect(repo.findOpenByPlate('IMGFAIL1')?.status).toBe('OPEN');
+    expect(driverSignalCalls).toEqual(['in']);
+
+    const entranceEvent = cameraRawEvents().find((e) => e.payload.rawPlate === 'IMGFAIL1');
+    expect(entranceEvent?.payload.imagePaths).toEqual({});
   });
 
   it('opens a second ticket on a second entrance for the same plate, leaving the first OPEN', async () => {
