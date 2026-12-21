@@ -296,6 +296,52 @@ describe('GET /api/admin/tickets/:id/images/:leg', () => {
     expect(response.rawPayload).toEqual(jpegBytes);
   });
 
+  it('serves the feature image when ?type=feature is given', async () => {
+    const cookie = await loginCookie();
+    const ticket = createOpenTicket('IMG0004');
+    const imagePath = path.join(cameraImagesDir, 'fake-feature.jpg');
+    const jpegBytes = Buffer.from('fake-feature-jpeg-bytes');
+    fs.writeFileSync(imagePath, jpegBytes);
+    repo.recordRawEvent(
+      'camera_entrance',
+      {
+        rawPlate: 'IMG0004',
+        imagePaths: { licensePlatePicture: path.join(cameraImagesDir, 'fake-license-plate.jpg'), featurePicture: imagePath },
+      },
+      ticket.id,
+    );
+
+    const response = await app.inject({
+      method: 'GET',
+      url: `/api/admin/tickets/${ticket.id}/images/entry?type=feature`,
+      headers: { cookie },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['content-type']).toBe('image/jpeg');
+    expect(response.rawPayload).toEqual(jpegBytes);
+  });
+
+  it('returns 404 for ?type=feature when no feature image was saved, even if the license-plate one was', async () => {
+    const cookie = await loginCookie();
+    const ticket = createOpenTicket('IMG0005');
+    const imagePath = path.join(cameraImagesDir, 'fake-license-plate-only.jpg');
+    fs.writeFileSync(imagePath, Buffer.from('fake-jpeg-bytes'));
+    repo.recordRawEvent(
+      'camera_entrance',
+      { rawPlate: 'IMG0005', imagePaths: { licensePlatePicture: imagePath } },
+      ticket.id,
+    );
+
+    const response = await app.inject({
+      method: 'GET',
+      url: `/api/admin/tickets/${ticket.id}/images/entry?type=feature`,
+      headers: { cookie },
+    });
+
+    expect(response.statusCode).toBe(404);
+  });
+
   it('returns 404 when no image was saved for that leg', async () => {
     const cookie = await loginCookie();
     const ticket = createOpenTicket('IMG0002');

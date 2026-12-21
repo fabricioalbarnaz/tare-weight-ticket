@@ -160,6 +160,27 @@ describe('TicketDetailPage', () => {
     });
   });
 
+  it('shows a feature photo below the license-plate photo, pointing at the images endpoint with ?type=feature, hidden independently on load failure', async () => {
+    renderApp({ route: '/tickets/2' });
+    await loginAsAdmin();
+
+    await screen.findByRole('heading', { name: /ticket #1002/i });
+
+    const featureImages = screen.getAllByRole('img', { name: /feature photo/i });
+    expect(featureImages).toHaveLength(2);
+    expect(featureImages[0]).toHaveAttribute('src', '/api/admin/tickets/2/images/entry?type=feature');
+    expect(featureImages[1]).toHaveAttribute('src', '/api/admin/tickets/2/images/exit?type=feature');
+
+    // Failing only the feature photo leaves the license-plate photo (a
+    // sibling, independently-tracked <img>) still rendered.
+    fireEvent.error(featureImages[0]!);
+    fireEvent.error(featureImages[1]!);
+    await waitFor(() => {
+      expect(screen.queryAllByRole('img', { name: /feature photo/i })).toHaveLength(0);
+    });
+    expect(screen.getAllByRole('img', { name: /license plate photo/i })).toHaveLength(2);
+  });
+
   it('reprints a closed ticket after confirmation', async () => {
     renderApp({ route: '/tickets/2' });
     const user = await loginAsAdmin();

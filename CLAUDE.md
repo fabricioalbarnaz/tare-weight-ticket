@@ -968,6 +968,38 @@ logs. The folder had to be created by hand first
 (`New-Item`/`mkdir -p`) — Docker Desktop did not auto-create it on this
 install.
 
+**Ticket detail page also shows the featurePicture (2026-12-21).** The
+entry/exit license-plate photo added on the ticket detail page now has the
+camera's `featurePicture` (the second of the three JPEGs per push —
+`detectionPicture`/`featurePicture`/`licensePlatePicture`, see
+`camera/image-storage.ts`) rendered right below it, each with its own
+independent "hide on load failure" state — `TicketLegImage.tsx` no longer
+hides its whole card unless *both* images fail to load. Backend:
+`GET /api/admin/tickets/:id/images/:leg` grew an optional
+`?type=licensePlate|feature` querystring (default `licensePlate`, so the
+existing URL is unchanged) that picks `imagePaths.licensePlatePicture` or
+`imagePaths.featurePicture` off the same linked raw event — no new route,
+no schema/migration change. The mock dev backend
+(`admin-ui/src/api/mocks/handlers.ts`) serves the same two placeholder
+JPEGs regardless of `type`, so the feature photo is visible in mock mode
+too (visit `/tickets/5`, plate `LMN0011`). `detectionPicture` (the third
+image) is still saved to disk and linked on the raw event but not shown
+anywhere in the UI — out of scope here, not asked for. Verified via the
+Alpine container: `lint`/`typecheck`/`build` clean across all workspaces;
+`core-service` test 547/547 full run (6 failures on the first pass being
+the same already-documented pre-existing container-load `beforeEach`/
+`createDb` hook-timeout flakes, confirmed non-reproducing by re-running
+all 6 affected files in isolation, 86/86); `admin-ui` test 64/64 full run
+with `--max-workers=2` (2 failures on the first pass being
+vitest-pool-runner worker-startup timeouts under container load, affecting
+`ConfigPage.test.tsx` and `TruckDetailPage.test.tsx` — re-run in isolation,
+`TruckDetailPage.test.tsx` passed and `ConfigPage.test.tsx` hit only the
+already-documented pre-existing `EventSource is not defined` jsdom race on
+its one unrelated "never shows the Configuration link to an operator"
+test; `TicketDetailPage.test.tsx`, which has the 2 new tests for this
+feature, passed cleanly on the full run, 11/11). **Implemented and
+verified, not yet committed or deployed to any production install.**
+
 `npm run lint`, `npm run typecheck`, `npm run test`, and `npm run build` all
 passed from the repo root as of the last phases merged; re-verify rather
 than trusting this note once new work lands.

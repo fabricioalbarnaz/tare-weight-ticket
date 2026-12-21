@@ -25,6 +25,13 @@ export const ticketImageParamsSchema = {
   required: ['id', 'leg'],
 } as const;
 
+export const ticketImageQuerySchema = {
+  type: 'object',
+  properties: {
+    type: { type: 'string', enum: ['licensePlate', 'feature'] },
+  },
+} as const;
+
 export const listTicketsQuerySchema = {
   type: 'object',
   properties: {
@@ -189,6 +196,10 @@ export interface TicketIdParams {
 export interface TicketImageParams {
   id: string;
   leg: 'entry' | 'exit';
+}
+
+export interface TicketImageQuery {
+  type?: 'licensePlate' | 'feature';
 }
 
 export interface ListTicketsQuery {

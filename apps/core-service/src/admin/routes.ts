@@ -35,6 +35,7 @@ import {
   resetPasswordBodySchema,
   ticketIdParamsSchema,
   ticketImageParamsSchema,
+  ticketImageQuerySchema,
   truckConjuntoIdParamsSchema,
   truckIdParamsSchema,
   updateSirenConfigBodySchema,
@@ -58,6 +59,7 @@ import {
   type ResetPasswordBody,
   type TicketIdParams,
   type TicketImageParams,
+  type TicketImageQuery,
   type TruckConjuntoIdParams,
   type TruckIdParams,
   type UpdateSirenConfigBody,
@@ -305,22 +307,27 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRoutesOp
         },
       );
 
-      // Serves the license-plate photo (one of the 3 camera images, see
-      // camera/image-storage.ts) saved for this ticket's entry or exit
-      // leg, if any. 404 covers every "nothing to show" case alike (no
+      // Serves one of the camera images (see camera/image-storage.ts)
+      // saved for this ticket's entry or exit leg, if any — the
+      // license-plate photo by default, or the feature photo via
+      // `?type=feature`. 404 covers every "nothing to show" case alike (no
       // ticket, no linked camera event for that leg, no image saved for
       // it, or the file missing on disk) — the Admin UI just hides the
       // <img> on a failed load, so the exact reason doesn't need its own
       // response shape.
-      instance.get<{ Params: TicketImageParams }>(
+      instance.get<{ Params: TicketImageParams; Querystring: TicketImageQuery }>(
         '/tickets/:id/images/:leg',
-        { schema: { params: ticketImageParamsSchema }, preHandler: requireAuth },
+        {
+          schema: { params: ticketImageParamsSchema, querystring: ticketImageQuerySchema },
+          preHandler: requireAuth,
+        },
         async (request, reply) => {
           const ticketId = Number(request.params.id);
           const source = request.params.leg === 'entry' ? 'camera_entrance' : 'camera_exit';
           const rawEvent = options.repo.findRawEventsByTicketId(ticketId).find((e) => e.source === source);
           const imagePaths = rawEvent ? (JSON.parse(rawEvent.rawPayload) as { imagePaths?: Record<string, string> }).imagePaths : null;
-          const imagePath = imagePaths?.licensePlatePicture;
+          const imageKey = request.query.type === 'feature' ? 'featurePicture' : 'licensePlatePicture';
+          const imagePath = imagePaths?.[imageKey];
           if (!imagePath) {
             reply.code(404).send();
             return;

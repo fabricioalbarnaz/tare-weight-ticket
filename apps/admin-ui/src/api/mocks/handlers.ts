@@ -256,7 +256,9 @@ export const handlers = [
   // mock mode. One fixture (plate LMN0011, the "historical" ticket) is the
   // exception: it serves two generated placeholder JPEGs for both legs, so
   // the feature itself can be checked visually with `npm run dev` in mock
-  // mode — visit /tickets/5.
+  // mode — visit /tickets/5. The same two placeholders are served
+  // regardless of `?type=feature` — there's only one pair of fixture JPEGs,
+  // and this mock only needs to prove both <img>s render something.
   http.get(`${BASE}/tickets/:id/images/:leg`, async ({ params }) => {
     // Binary image bytes don't fit msw's typed HttpResponse<string> helpers
     // used elsewhere in this file, so this handler builds plain Response
