@@ -16,6 +16,7 @@ import { createPlaceholderFrameParser } from '../scale/placeholder-frame-parser.
 import { startMockScaleServer, type MockScaleServer } from '../scale/mock-scale-server.js';
 import type { DriverSignalAdapter, DriverSignalDirection } from '../driver-signal/types.js';
 import type { PrintClient } from '../printing/print-client.js';
+import type { AiImageClient } from './ai-plate-verification.js';
 
 let dbPath: string;
 let cameraImagesDir: string;
@@ -74,6 +75,21 @@ function createFakePrintClient(): PrintClient {
   };
 }
 
+/** Every `sendMessage` call the fake Claude service received, in order. */
+let claudeSendMessageCalls: { prompt: string; options: Record<string, unknown> | undefined }[];
+/** What the fake Claude service's next `sendMessage` call resolves (or throws). */
+let nextClaudeResponse: string | Error;
+
+function createFakeClaudeService(): AiImageClient {
+  return {
+    async sendMessage(prompt, options) {
+      claudeSendMessageCalls.push({ prompt, options });
+      if (nextClaudeResponse instanceof Error) throw nextClaudeResponse;
+      return nextClaudeResponse;
+    },
+  };
+}
+
 beforeEach(() => {
   dbPath = path.join(os.tmpdir(), `tare-routes-test-${randomUUID()}.sqlite`);
   cameraImagesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tare-camera-images-'));
@@ -93,6 +109,8 @@ beforeEach(() => {
   driverSignalCalls = [];
   printCalls = 0;
   scaleContexts = [];
+  claudeSendMessageCalls = [];
+  nextClaudeResponse = 'ABC1234';
   app = buildApp({
     db,
     scaleClient: createFakeScaleClient(),
@@ -168,6 +186,19 @@ function plateNormalizationRawEvents(): { payload: Record<string, unknown>; link
   return (
     sqlite
       .prepare("select raw_payload, linked_ticket_id from raw_events where source = 'plate_normalization' order by id")
+      .all() as { raw_payload: string; linked_ticket_id: number | null }[]
+  ).map((row) => ({
+    payload: JSON.parse(row.raw_payload) as Record<string, unknown>,
+    linkedTicketId: row.linked_ticket_id,
+  }));
+}
+
+function aiPlateVerificationRawEvents(): { payload: Record<string, unknown>; linkedTicketId: number | null }[] {
+  return (
+    sqlite
+      .prepare(
+        "select raw_payload, linked_ticket_id from raw_events where source = 'ai_plate_verification' order by id",
+      )
       .all() as { raw_payload: string; linked_ticket_id: number | null }[]
   ).map((row) => ({
     payload: JSON.parse(row.raw_payload) as Record<string, unknown>,
@@ -1449,6 +1480,121 @@ describe('plate-normalization wired into the camera flow', () => {
     });
 
     expect(response.json()).toEqual({ kind: 'plate_unreadable' });
+  });
+});
+
+// See docs/plans/2026-12-22-ai-plate-verification-plan.md.
+describe('AI plate verification wired into the camera flow', () => {
+  beforeEach(() => {
+    // Overrides the outer beforeEach's app (no claudeService, threshold 0)
+    // with one that has a fake Claude service and an explicit threshold —
+    // every test in this block controls `nextClaudeResponse` itself.
+    app = buildApp({
+      db,
+      scaleClient: createFakeScaleClient(),
+      driverSignalAdapter: createFakeDriverSignalAdapter(),
+      printClient: createFakePrintClient(),
+      adminSessionSecret: 'a'.repeat(32),
+      ticketConfig: { reweighWindowMs: 2 * 60 * 60 * 1000, plateDeductionWindowMs: 24 * 60 * 60 * 1000, minTicketDurationMs: 0 },
+      cameraImagesDir,
+      claudeService: createFakeClaudeService(),
+      aiPlateVerificationConfig: { characterConfidenceThreshold: 95 },
+    });
+  });
+
+  it('sends the license-plate image to Claude and corrects only the low-confidence character it reads differently, even below the 70% reliability threshold', async () => {
+    nextScaleReading = { weightKg: 20000, weightCaptureFailed: false };
+    nextClaudeResponse = 'IBL8C98';
+
+    // IBC8C98 already matches the Mercosul format, so plate-normalization
+    // leaves it unchanged (no correction) — which is exactly what lets
+    // this check run. Overall confidence (50%) is below MIN_CONFIDENCE_LEVEL
+    // (70%); only idx2 ('C') is below the 95% AI-check threshold.
+    const response = await postEntrance({
+      plate: 'IBC8C98',
+      confidence: 50,
+      charBelieve: '99,99,60,99,99,99,99',
+      includeAllImages: true,
+    });
+
+    expect(response.json().kind).toBe('ticket_opened');
+    const ticket = repo.findById(response.json().ticketId);
+    expect(ticket?.plate).toBe('IBL8C98');
+
+    expect(claudeSendMessageCalls).toHaveLength(1);
+    expect(claudeSendMessageCalls[0]?.options).toMatchObject({ effort: 'medium' });
+
+    const event = cameraRawEvents()[0];
+    expect(event?.payload).toMatchObject({ rawPlate: 'IBL8C98', readPlate: 'IBC8C98', confidenceLevel: 50 });
+
+    const aiEvents = aiPlateVerificationRawEvents();
+    expect(aiEvents).toHaveLength(1);
+    expect(aiEvents[0]?.linkedTicketId).toBeNull();
+    expect(aiEvents[0]?.payload).toMatchObject({
+      direction: 'entrance',
+      readPlate: 'IBC8C98',
+      correctedPlate: 'IBL8C98',
+      corrected: true,
+      aiResponse: 'IBL8C98',
+    });
+  });
+
+  it('never calls Claude when plate-normalization already corrected the reading', async () => {
+    seedRecurringPlate('JBA7C65');
+    nextScaleReading = { weightKg: 20000, weightCaptureFailed: false };
+
+    const response = await postEntrance({
+      plate: 'JB37C65',
+      confidence: 50,
+      charBelieve: '99,99,90,99,99,99,99',
+      includeAllImages: true,
+    });
+
+    expect(response.json().kind).toBe('ticket_opened');
+    expect(claudeSendMessageCalls).toHaveLength(0);
+    expect(aiPlateVerificationRawEvents()).toEqual([]);
+  });
+
+  it('opens the ticket with the original plate, logging and continuing, when the Claude API call fails', async () => {
+    nextScaleReading = { weightKg: 20000, weightCaptureFailed: false };
+    nextClaudeResponse = new Error('network error');
+
+    const response = await postEntrance({
+      plate: 'ABC1234',
+      confidence: 80,
+      charBelieve: '99,99,60,99,99,99,99',
+      includeAllImages: true,
+    });
+
+    expect(response.json().kind).toBe('ticket_opened');
+    const ticket = repo.findById(response.json().ticketId);
+    expect(ticket?.plate).toBe('ABC1234');
+    expect(aiPlateVerificationRawEvents()).toEqual([]);
+  });
+
+  it('never calls Claude when the configured threshold is 0', async () => {
+    app = buildApp({
+      db,
+      scaleClient: createFakeScaleClient(),
+      driverSignalAdapter: createFakeDriverSignalAdapter(),
+      printClient: createFakePrintClient(),
+      adminSessionSecret: 'a'.repeat(32),
+      ticketConfig: { reweighWindowMs: 2 * 60 * 60 * 1000, plateDeductionWindowMs: 24 * 60 * 60 * 1000, minTicketDurationMs: 0 },
+      cameraImagesDir,
+      claudeService: createFakeClaudeService(),
+      aiPlateVerificationConfig: { characterConfidenceThreshold: 0 },
+    });
+    nextScaleReading = { weightKg: 20000, weightCaptureFailed: false };
+
+    const response = await postEntrance({
+      plate: 'ABC1234',
+      confidence: 80,
+      charBelieve: '0,99,99,99,99,99,99',
+      includeAllImages: true,
+    });
+
+    expect(response.json().kind).toBe('ticket_opened');
+    expect(claudeSendMessageCalls).toHaveLength(0);
   });
 });
 

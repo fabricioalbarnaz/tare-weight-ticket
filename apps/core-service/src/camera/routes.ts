@@ -11,6 +11,7 @@ import type { SystemConfigRepository } from '../system-config/repository.js';
 import { parseAnprXml, type AnprXmlEvent } from './anpr-xml.js';
 import { normalizeCameraPayload, type NormalizedCameraEvent } from './normalize.js';
 import { saveCameraImages, type CameraImageField } from './image-storage.js';
+import { verifyPlateWithAi, type AiImageClient } from './ai-plate-verification.js';
 import type { WeighingEvents } from './weighing-events.js';
 
 export interface CameraRoutesOptions {
@@ -21,6 +22,10 @@ export interface CameraRoutesOptions {
   driverSignalAdapter: DriverSignalAdapter;
   systemConfigRepository: SystemConfigRepository;
   printService: PrintService;
+  /** `null` when `@tare/shared`'s `ClaudeService` wasn't configured at startup (e.g. missing `CLAUDE_API_TOKEN`/`CLAUDE_MODEL`) — see `ai-plate-verification.ts`. */
+  claudeService: AiImageClient | null;
+  /** Per-character confidence threshold that triggers the AI check — see `ai-plate-verification-config.ts`. */
+  characterConfidenceThreshold: number;
   /**
    * `exitAt` of the most recently closed ticket (any plate), or null if
    * none has ever closed — see docs/plans/2026-11-03-camera-post-release-debounce-plan.md.
@@ -198,13 +203,16 @@ function plateCorrectionMethod(result: NormalizedPlateResult): PlateCorrectionMe
  * `plate_normalization` raw_events row (never linked to a ticket — there
  * isn't one yet at this point) so it shows up as its own item in the
  * Admin UI's timeline, distinct from the entrance/exit reading itself.
+ * Returns whether a correction was applied, alongside the (possibly
+ * updated) event — `applyAiPlateVerification` below uses that to skip the
+ * AI check entirely whenever this already fixed the reading.
  */
 function applyPlateNormalization(
   options: CameraRoutesOptions,
   request: FastifyRequest,
   direction: 'entrance' | 'exit',
   event: NormalizedCameraEvent,
-): NormalizedCameraEvent {
+): { event: NormalizedCameraEvent; corrected: boolean } {
   const result = normalizePlateReading(
     options.db,
     {
@@ -217,7 +225,7 @@ function applyPlateNormalization(
   );
 
   const method = plateCorrectionMethod(result);
-  if (method === null) return event;
+  if (method === null) return { event, corrected: false };
 
   options.recordRawEvent('plate_normalization', {
     direction,
@@ -228,7 +236,56 @@ function applyPlateNormalization(
     correctionMethod: method,
   });
 
-  return { ...event, rawPlate: result.plate };
+  return { event: { ...event, rawPlate: result.plate }, corrected: true };
+}
+
+/**
+ * Runs the AI plate-verification check (`ai-plate-verification.ts`) right
+ * after plate normalization, on `event.readQuality` (the pre-reliability-
+ * filter read) just like normalization itself — so a correction here also
+ * drives the rest of the reading's flow (debounce keys, scale-preemption
+ * keying, ticket matching), and can rescue a reading the 70%-confidence
+ * gate would otherwise discard. Skipped entirely when normalization already
+ * corrected the plate (`normalizationCorrected`), at the user's explicit
+ * request — see docs/plans/2026-12-22-ai-plate-verification-plan.md. Uses
+ * the camera's own in-memory `licensePlatePicture` buffer (`images`,
+ * captured before `saveCameraImages` writes it to disk), not the saved
+ * file path, so this doesn't depend on that save having already succeeded.
+ * A correction is recorded as its own `ai_plate_verification` raw_events
+ * row (never linked to a ticket, same as `plate_normalization`'s); when
+ * nothing was attempted (no low-confidence character, no Claude service
+ * configured, no image, or the API call itself failed), nothing is
+ * recorded — `verifyPlateWithAi` already logged why.
+ */
+async function applyAiPlateVerification(
+  options: CameraRoutesOptions,
+  request: FastifyRequest,
+  direction: 'entrance' | 'exit',
+  event: NormalizedCameraEvent,
+  normalizationCorrected: boolean,
+  images: Partial<Record<CameraImageField, Buffer>>,
+): Promise<NormalizedCameraEvent> {
+  if (normalizationCorrected) return event;
+
+  const result = await verifyPlateWithAi(
+    options.claudeService,
+    options.characterConfidenceThreshold,
+    { plate: event.readQuality.readPlate, charConfidence: event.readQuality.plateCharBelieve },
+    images.licensePlatePicture,
+    request.log,
+  );
+  if (!result.attempted) return event;
+
+  options.recordRawEvent('ai_plate_verification', {
+    direction,
+    cameraId: event.cameraId,
+    readPlate: event.readQuality.readPlate,
+    aiResponse: result.aiResponse,
+    correctedPlate: result.plate,
+    corrected: result.corrected,
+  });
+
+  return result.corrected ? { ...event, rawPlate: result.plate } : event;
 }
 
 /**
@@ -525,22 +582,30 @@ export function registerCameraRoutes(app: FastifyInstance, options: CameraRoutes
     const anprResult = await readAnprEvent(request, reply, 'entrance');
     if (anprResult === null) return;
 
-    const normalizedEvent = applyPlateNormalization(
+    const { event: normalizedEvent, corrected: normalizationCorrected } = applyPlateNormalization(
       options,
       request,
       'entrance',
       normalizeCameraPayload(anprResult.event),
     );
+    const verifiedEvent = await applyAiPlateVerification(
+      options,
+      request,
+      'entrance',
+      normalizedEvent,
+      normalizationCorrected,
+      anprResult.images,
+    );
     const imagePaths = await saveCameraImages(
       options.imagesDir,
       'entrance',
-      normalizedEvent.rawPlate,
+      verifiedEvent.rawPlate,
       anprResult.images,
     ).catch((err: unknown) => {
       request.log.warn({ err }, 'camera: failed to save camera images, continuing without them');
       return {};
     });
-    const event: NormalizedCameraEvent = { ...normalizedEvent, imagePaths };
+    const event: NormalizedCameraEvent = { ...verifiedEvent, imagePaths };
     if (checkConcurrentSamePlate(options, request, reply, 'entrance', event, triggeredAt, inFlightPlates)) return;
     if (event.rawPlate !== '') inFlightPlates.add(event.rawPlate);
 
@@ -655,22 +720,30 @@ export function registerCameraRoutes(app: FastifyInstance, options: CameraRoutes
     const anprResult = await readAnprEvent(request, reply, 'exit');
     if (anprResult === null) return;
 
-    const normalizedEvent = applyPlateNormalization(
+    const { event: normalizedEvent, corrected: normalizationCorrected } = applyPlateNormalization(
       options,
       request,
       'exit',
       normalizeCameraPayload(anprResult.event),
     );
+    const verifiedEvent = await applyAiPlateVerification(
+      options,
+      request,
+      'exit',
+      normalizedEvent,
+      normalizationCorrected,
+      anprResult.images,
+    );
     const imagePaths = await saveCameraImages(
       options.imagesDir,
       'exit',
-      normalizedEvent.rawPlate,
+      verifiedEvent.rawPlate,
       anprResult.images,
     ).catch((err: unknown) => {
       request.log.warn({ err }, 'camera: failed to save camera images, continuing without them');
       return {};
     });
-    const event: NormalizedCameraEvent = { ...normalizedEvent, imagePaths };
+    const event: NormalizedCameraEvent = { ...verifiedEvent, imagePaths };
     if (checkConcurrentSamePlate(options, request, reply, 'exit', event, triggeredAt, inFlightPlates)) return;
     if (event.rawPlate !== '') inFlightPlates.add(event.rawPlate);
 

@@ -15,6 +15,8 @@ import type { PrintClient } from './printing/print-client.js';
 import { createPrintService } from './printing/print-service.js';
 import { registerCameraRoutes } from './camera/routes.js';
 import { loadCameraConfig } from './camera/config.js';
+import { loadAiPlateVerificationConfig, type AiPlateVerificationConfig } from './camera/ai-plate-verification-config.js';
+import type { AiImageClient } from './camera/ai-plate-verification.js';
 import { loadPlateNormalizationConfig } from './domain/plate-normalization-config.js';
 import { loadTicketConfig, type TicketConfig } from './tickets/config.js';
 import { registerPrintRoutes } from './printing/routes.js';
@@ -60,6 +62,20 @@ export interface BuildAppOptions {
    * disposable temp directory.
    */
   cameraImagesDir?: string;
+  /**
+   * `@tare/shared`'s `ClaudeService` instance for the AI plate-verification
+   * check (`camera/ai-plate-verification.ts`), or `null` when it wasn't
+   * configured at startup (missing `CLAUDE_API_TOKEN`/`CLAUDE_MODEL`) — see
+   * `server.ts`. Omitted (undefined) is treated the same as `null`; mainly
+   * for tests, which inject a fake one to assert on its calls.
+   */
+  claudeService?: AiImageClient | null;
+  /**
+   * Overrides the AI plate-verification threshold instead of reading
+   * `CONFIABILITY_CHARACTER_TO_ACTIVATE_AI` via
+   * `loadAiPlateVerificationConfig()`. Mainly for tests.
+   */
+  aiPlateVerificationConfig?: AiPlateVerificationConfig;
 }
 
 export function buildApp(options: BuildAppOptions): FastifyInstance {
@@ -103,6 +119,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   const cameraConfig = loadCameraConfig();
   const plateNormalizationConfig = loadPlateNormalizationConfig();
+  const aiPlateVerificationConfig = options.aiPlateVerificationConfig ?? loadAiPlateVerificationConfig();
   const imagesDir = options.cameraImagesDir ?? cameraConfig.imagesDir;
 
   registerCameraRoutes(app, {
@@ -113,6 +130,8 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     driverSignalAdapter: options.driverSignalAdapter,
     systemConfigRepository: systemConfigRepo,
     printService,
+    claudeService: options.claudeService ?? null,
+    characterConfidenceThreshold: aiPlateVerificationConfig.characterConfidenceThreshold,
     getMostRecentExitAt: () => repo.findMostRecentExitAt(),
     postReleaseDebounceMs: cameraConfig.postReleaseDebounceMs,
     getMostRecentEntryAtByPlate: (plate) => repo.findMostRecentEntryAtByPlate(plate),

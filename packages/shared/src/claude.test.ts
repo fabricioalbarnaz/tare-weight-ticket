@@ -85,4 +85,44 @@ describe('ClaudeService', () => {
 
     expect(createMock).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-sonnet-5-5' }));
   });
+
+  it('sends output_config.effort when the effort option is set', async () => {
+    createMock.mockResolvedValue({ content: [{ type: 'text', text: 'ok' }] });
+
+    const service = new ClaudeService();
+    await service.sendMessage('Hi', { effort: 'medium' });
+
+    expect(createMock).toHaveBeenCalledWith({
+      model: 'claude-opus-5-5',
+      max_tokens: 16000,
+      system: undefined,
+      output_config: { effort: 'medium' },
+      messages: [{ role: 'user', content: 'Hi' }],
+    });
+  });
+
+  it('sends the prompt alongside an image as multimodal content when the image option is set', async () => {
+    createMock.mockResolvedValue({ content: [{ type: 'text', text: 'ABC1234' }] });
+
+    const service = new ClaudeService();
+    const result = await service.sendMessage('Read the plate.', {
+      image: { mediaType: 'image/jpeg', data: 'ZmFrZS1qcGVn' },
+    });
+
+    expect(result).toBe('ABC1234');
+    expect(createMock).toHaveBeenCalledWith({
+      model: 'claude-opus-5-5',
+      max_tokens: 16000,
+      system: undefined,
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'ZmFrZS1qcGVn' } },
+            { type: 'text', text: 'Read the plate.' },
+          ],
+        },
+      ],
+    });
+  });
 });

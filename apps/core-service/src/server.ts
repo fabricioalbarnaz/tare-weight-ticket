@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pino from 'pino';
+import { ClaudeService } from '@tare/shared';
 import { buildApp } from './app.js';
 import { createDb } from './db/client.js';
 import { seedManualRecurringPlates } from './db/seed-recurring-plates.js';
@@ -90,6 +91,16 @@ const printClient = createHttpPrintClient({ baseUrl: printBridgeUrl });
 
 const adminConfig = loadAdminConfig();
 
+// Missing CLAUDE_API_TOKEN/CLAUDE_MODEL only disables the AI plate-verification
+// check (camera/ai-plate-verification.ts) — never blocks startup. See
+// docs/plans/2026-12-22-ai-plate-verification-plan.md.
+let claudeService: ClaudeService | null = null;
+try {
+  claudeService = new ClaudeService();
+} catch (err) {
+  logger.warn({ err }, 'ai-plate-verification: ClaudeService not configured, AI plate verification disabled');
+}
+
 const app = buildApp({
   db,
   scaleClient,
@@ -98,6 +109,7 @@ const app = buildApp({
   adminSessionSecret: adminConfig.sessionSecret,
   adminUiDir,
   logger,
+  claudeService,
 });
 
 app.listen({ port, host: '0.0.0.0' }).catch((err) => {

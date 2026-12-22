@@ -11,9 +11,15 @@ export interface ClaudeServiceOptions {
   model?: string;
 }
 
+export type ClaudeImageMediaType = 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp';
+
 export interface ClaudeMessageOptions {
   maxTokens?: number;
   system?: string;
+  /** Controls thinking depth (`output_config.effort`). Omit to use the model's own default. */
+  effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+  /** When set, sends the prompt alongside this image instead of as plain text. */
+  image?: { mediaType: ClaudeImageMediaType; data: string };
 }
 
 export class ClaudeService {
@@ -36,11 +42,22 @@ export class ClaudeService {
   }
 
   async sendMessage(prompt: string, options: ClaudeMessageOptions = {}): Promise<string> {
+    const content = options.image
+      ? [
+          {
+            type: 'image' as const,
+            source: { type: 'base64' as const, media_type: options.image.mediaType, data: options.image.data },
+          },
+          { type: 'text' as const, text: prompt },
+        ]
+      : prompt;
+
     const response = await this.client.messages.create({
       model: this.model,
       max_tokens: options.maxTokens ?? 16000,
       system: options.system,
-      messages: [{ role: 'user', content: prompt }],
+      ...(options.effort ? { output_config: { effort: options.effort } } : {}),
+      messages: [{ role: 'user', content }],
     });
 
     const textBlock = response.content.find((block) => block.type === 'text');
