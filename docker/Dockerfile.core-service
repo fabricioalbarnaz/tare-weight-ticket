@@ -25,6 +25,11 @@ RUN npm run build --workspace=@tare/admin-ui
 
 FROM base AS runtime
 ENV NODE_ENV=production
+# Alpine's musl libc can't resolve named IANA zones (e.g. America/Sao_Paulo)
+# without this — without it, a TZ env var in docker-compose.yml would
+# silently have no effect and the backup scheduler (backup/scheduler.ts)
+# would run at its configured time in UTC instead of local time.
+RUN apk add --no-cache tzdata
 COPY --from=deps /app/package.json /app/package-lock.json ./
 COPY --from=deps /app/apps/core-service/package.json apps/core-service/package.json
 COPY --from=deps /app/packages/shared/package.json packages/shared/package.json

@@ -16,6 +16,8 @@ import { loadDriverSignalConfig } from './driver-signal/config.js';
 import { createHttpPrintClient } from './printing/print-client.js';
 import { loadAdminConfig } from './admin/config.js';
 import { loadLoggingConfig } from './logging/config.js';
+import { loadBackupConfig } from './backup/config.js';
+import { startBackupScheduler } from './backup/scheduler.js';
 
 const port = Number(process.env.PORT ?? 3000);
 const dbPath = process.env.DB_PATH ?? './data/tare.sqlite';
@@ -75,9 +77,21 @@ const logger = pino({
   },
 });
 
-const { db } = createDb(dbPath);
+const { db, sqlite } = createDb(dbPath);
 seedManualRecurringPlates(db);
 seedNewUsers20261215(db);
+
+// Backup runs once a day at DB_BACKUP_TIME (local container time, default
+// 03:00 — a deliberately quiet hour), via better-sqlite3's own .backup()
+// API — the same one already used manually before every redeploy, see
+// CLAUDE.md's "Live tare.sqlite backed up online" notes. Safe to run while
+// the database keeps being read and written, no container restart needed.
+// Default DB_BACKUP_DIR (./data/backups) is inside the same bind-mounted
+// data/ folder as tare.sqlite/logs/camera-images; point it elsewhere the
+// same way as CAMERA_IMAGES_DIR/CAMERA_IMAGES_HOST_DIR, via a dedicated
+// bind mount in docker/docker-compose.yml.
+const backupConfig = loadBackupConfig();
+startBackupScheduler(sqlite, backupConfig, logger.child({ component: 'db-backup' }));
 
 const scaleConfig = loadScaleConfig();
 const scaleClient = createTcpScaleClient({

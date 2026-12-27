@@ -25,9 +25,14 @@ services:
       # to below (which can be anywhere on this PC, including outside the
       # repo) is controlled by CAMERA_IMAGES_HOST_DIR in ../.env instead.
       CAMERA_IMAGES_DIR: /app/camera-images
+      # Same pattern as CAMERA_IMAGES_DIR above — fixed in-container path;
+      # the host-side folder (defaults into ../data below) is controlled
+      # by DB_BACKUP_HOST_DIR in ../.env.
+      DB_BACKUP_DIR: /app/db-backups
     volumes:
       - ../data:/app/data
       - ${CAMERA_IMAGES_HOST_DIR:-../data/camera-images}:/app/camera-images
+      - ${DB_BACKUP_HOST_DIR:-../data/backups}:/app/db-backups
     # Required, not optional: ADMIN_SESSION_SECRET (and in a real install,
     # SCALE_HOST/PORT pointing at apps/scale-bridge) have no safe default.
     # Copy .env.example to ../.env and fill it in before `docker compose up`.

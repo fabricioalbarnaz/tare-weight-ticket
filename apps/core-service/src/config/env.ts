@@ -25,6 +25,15 @@ export function parseBoolean(name: string, value: string | undefined, fallback: 
   throw new Error(`Invalid ${name}: "${value}" is not "true" or "false"`);
 }
 
+/** Validates a 24h "HH:mm" time-of-day string (e.g. "03:00", "23:59"). */
+export function parseTimeOfDay(name: string, value: string | undefined, fallback: string): string {
+  const time = value ?? fallback;
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+    throw new Error(`Invalid ${name}: "${time}" is not a 24h "HH:mm" time`);
+  }
+  return time;
+}
+
 export function parseOptionalUrl(name: string, value: string | undefined): string | undefined {
   if (!value) return undefined;
 

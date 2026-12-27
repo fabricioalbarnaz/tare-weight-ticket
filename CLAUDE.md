@@ -1054,6 +1054,80 @@ always, and per this machine's own previously-noted toolchain gap that
 still needs Python/VS Build Tools installed before a native `better-
 sqlite3` build succeeds.
 
+**Periodic `tare.sqlite` backup, scheduled inside core-service
+(2026-12-27).** Continuing the backup-routine discussion with the user —
+after the file-logging piece (2026-12-25) — periodic database backups are
+now taken automatically, on an internal timer inside `core-service`
+itself, at the user's explicit request (no external scheduler, no
+separate process). `backup/scheduler.ts`'s `startBackupScheduler` uses
+`better-sqlite3`'s own `.backup()` method — the same online-backup API
+already used manually before every redeploy (see this file's many "Live
+tare.sqlite backed up online" notes) — so it runs safely while the
+database keeps being read and written, no container restart needed.
+
+Scheduled by time of day, not by interval — also at the user's explicit
+request, changed from an initial interval-based design the same day:
+`DB_BACKUP_TIME` ("HH:mm", 24h, default `03:00`, a deliberately quiet
+hour for this system's truck traffic) is read by a new `getNextRunAt`
+(`scheduler.ts`) that finds the next occurrence of that time — today if
+it hasn't passed yet, tomorrow otherwise — and schedules exactly one
+`setTimeout` for it; after each run (or failure — `performBackup`'s own
+errors are caught and logged, never thrown) it reschedules the following
+day's occurrence the same way. No backup runs immediately on startup
+(dropped from the interval-based first draft) — the first one happens at
+the next occurrence of `DB_BACKUP_TIME`. Per the user's explicit request
+to verify the schedule on every startup: every time `scheduleNext` runs
+(startup, and again after every backup) it checks the computed next run
+is actually in the future and no more than 24h away, throwing loudly
+instead of silently scheduling nothing if that's ever violated, and logs
+it either way (`"db-backup: schedule confirmed"`, with the computed
+`nextRunAt`) — visible in `docker logs`/the log file after every
+start/redeploy to confirm backups are actually scheduled. Only the newest
+`DB_BACKUP_RETENTION_COUNT` snapshots are kept (default 14, two weeks of
+daily backups), oldest pruned first. `server.ts` now keeps the `sqlite`
+handle `createDb` returns (previously only `db` was destructured) to pass
+to the scheduler.
+
+The schedule is in the container's own local time zone — `TZ` (e.g.
+`TZ=America/Sao_Paulo`), left unset, is UTC. Alpine's musl libc can't
+resolve named IANA zones without the `tzdata` package, which the runtime
+image didn't have — added (`RUN apk add --no-cache tzdata`,
+`docker/Dockerfile.core-service`) specifically so a `TZ` value from `.env`
+actually takes effect instead of silently running in UTC.
+
+Destination, per the user's explicit request: the same `data/` folder
+`tare.sqlite`/logs/camera-images already live in by default, but
+overridable to a different folder — reusing the exact two-variable
+pattern already established for camera images
+(`CAMERA_IMAGES_DIR`/`CAMERA_IMAGES_HOST_DIR`): `DB_BACKUP_DIR` is a fixed
+in-container path (`/app/db-backups`, set explicitly in
+`docker-compose.yml`'s `environment:` block) backed by its own dedicated
+bind mount, `${DB_BACKUP_HOST_DIR:-../data/backups}:/app/db-backups` —
+the host-side folder defaults into `data/` but can be pointed anywhere on
+the PC via `.env`'s `DB_BACKUP_HOST_DIR`, same as the camera images
+folder. New `config/env.ts` helper `parseTimeOfDay` validates the
+`HH:mm` format (reused from the existing `parsePositiveInt`/`parseBoolean`/
+etc. style). See docs/plans/2026-12-27-db-backup-cron-plan.md (now
+deleted, per the development-workflow rule below) for the planning
+discussion.
+
+Verified via the Alpine container: `build`/`typecheck` clean for
+`@tare/shared`/`@tare/core-service`; `lint` clean except the
+already-documented pre-existing `.scratch-query.js` errors and 2 unrelated
+pre-existing `admin-ui` fast-refresh warnings; `test` core-service 580/580
+clean, no flake. **Implemented and verified, not yet committed or
+deployed to any production install.**
+
+Side note on writing `scheduler.test.ts`: an unscoped `vi.useFakeTimers()`
+also fakes `setImmediate`, which `better-sqlite3`'s own async `.backup()`
+relies on internally to deliver its completion callback — with it faked,
+`performBackup`'s promise never resolved at all under test, no matter how
+far timers were advanced (confirmed by a throwaway diagnostic test before
+finding the cause). Fixed by scoping to exactly what `scheduler.ts` itself
+uses: `vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })`.
+Worth remembering for any future test mixing fake timers with a native
+addon's async API.
+
 `npm run lint`, `npm run typecheck`, `npm run test`, and `npm run build` all
 passed from the repo root as of the last phases merged; re-verify rather
 than trusting this note once new work lands.

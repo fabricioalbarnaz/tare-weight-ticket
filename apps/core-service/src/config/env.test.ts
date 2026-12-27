@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseBoolean, parseOptionalUrl, parsePositiveInt, parseRequiredSecret } from './env.js';
+import { parseBoolean, parseOptionalUrl, parsePositiveInt, parseRequiredSecret, parseTimeOfDay } from './env.js';
 
 describe('parsePositiveInt', () => {
   it('returns the fallback when the value is undefined', () => {
@@ -75,5 +75,27 @@ describe('parseRequiredSecret', () => {
 
   it('throws when the value is shorter than the minimum length', () => {
     expect(() => parseRequiredSecret('X', 'short', 32)).toThrow(/X/);
+  });
+});
+
+describe('parseTimeOfDay', () => {
+  it('returns the fallback when the value is undefined', () => {
+    expect(parseTimeOfDay('X', undefined, '03:00')).toBe('03:00');
+  });
+
+  it('accepts valid 24h HH:mm times, including both boundaries', () => {
+    expect(parseTimeOfDay('X', '00:00', '03:00')).toBe('00:00');
+    expect(parseTimeOfDay('X', '23:59', '03:00')).toBe('23:59');
+  });
+
+  it('throws on an hour or minute out of range', () => {
+    expect(() => parseTimeOfDay('X', '24:00', '03:00')).toThrow(/X/);
+    expect(() => parseTimeOfDay('X', '12:60', '03:00')).toThrow(/X/);
+  });
+
+  it('throws on a malformed string', () => {
+    expect(() => parseTimeOfDay('X', '9:05', '03:00')).toThrow(/X/);
+    expect(() => parseTimeOfDay('X', '0300', '03:00')).toThrow(/X/);
+    expect(() => parseTimeOfDay('X', '', '03:00')).toThrow(/X/);
   });
 });
