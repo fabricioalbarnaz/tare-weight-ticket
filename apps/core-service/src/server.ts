@@ -15,6 +15,7 @@ import { createHikvisionIsapiDriverSignalAdapter } from './driver-signal/hikvisi
 import { loadDriverSignalConfig } from './driver-signal/config.js';
 import { createHttpPrintClient } from './printing/print-client.js';
 import { loadAdminConfig } from './admin/config.js';
+import { loadLoggingConfig } from './logging/config.js';
 
 const port = Number(process.env.PORT ?? 3000);
 const dbPath = process.env.DB_PATH ?? './data/tare.sqlite';
@@ -46,7 +47,33 @@ const adminUiDir = fs.existsSync(path.join(configuredAdminUiDir, 'index.html'))
 // reading received during an active entrance/exit read) — the raw timeline
 // behind a stability_timeout/retry exhaustion, otherwise only visible as
 // the final pass/fail summary line.
-const logger = pino({ level: process.env.LOG_LEVEL ?? 'info' });
+//
+// Two targets, not a single stream: stdout (destination: 1), unchanged from
+// before, so `docker logs` keeps working for live debugging; and a rotating
+// file under LOG_DIR (default ./data/logs — inside the same bind-mounted
+// `data/` folder tare.sqlite and the camera images already live in), so log
+// history survives a container restart/recreation independent of whatever
+// the Docker log driver still has buffered, and gets picked up by the same
+// backup process as everything else under data/. Daily rotation, capped at
+// the last 30 files, so it doesn't grow unbounded between backups.
+const loggingConfig = loadLoggingConfig();
+const logger = pino({
+  level: process.env.LOG_LEVEL ?? 'info',
+  transport: {
+    targets: [
+      { target: 'pino/file', options: { destination: 1 } },
+      {
+        target: 'pino-roll',
+        options: {
+          file: path.join(loggingConfig.logDir, 'core-service.log'),
+          frequency: 'daily',
+          mkdir: true,
+          limit: { count: 30 },
+        },
+      },
+    ],
+  },
+});
 
 const { db } = createDb(dbPath);
 seedManualRecurringPlates(db);

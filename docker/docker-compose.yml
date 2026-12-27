@@ -19,6 +19,8 @@ services:
     environment:
       PORT: 3000
       DB_PATH: /app/data/tare.sqlite
+      # LOG_DIR defaults to ./data/logs, already inside the ../data mount
+      # below — no separate volume needed for the log file to persist.
       # Fixed in-container path — the host-side folder it's bind-mounted
       # to below (which can be anywhere on this PC, including outside the
       # repo) is controlled by CAMERA_IMAGES_HOST_DIR in ../.env instead.

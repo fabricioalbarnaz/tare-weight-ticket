@@ -1000,6 +1000,60 @@ test; `TicketDetailPage.test.tsx`, which has the 2 new tests for this
 feature, passed cleanly on the full run, 11/11). **Implemented and
 verified, not yet committed or deployed to any production install.**
 
+**Core Service writes its logs to a file too, not just stdout
+(2026-12-25).** While designing a backup routine for this install with the
+user, it came up that `core-service` only ever logged to stdout — captured
+by `docker logs`, but with no guaranteed retention window independent of
+whatever the Docker log driver still has buffered. One pino instance is
+already shared across the whole process (`server.ts` — HTTP access logs,
+the scale TCP client, the DGN frame parser all log through it), so the fix
+is just how that single instance is constructed: `pino({ transport: {
+targets: [...] } })` with two targets instead of one destination — `'pino/
+file'` with `destination: 1` (stdout, unchanged, so `docker logs` keeps
+working for live debugging) and `'pino-roll'` (new pure-JS dependency, no
+native toolchain) writing to `<LOG_DIR>/core-service.log`, daily rotation,
+capped at the last 30 files (`limit.count: 30`) so it doesn't grow
+unbounded between backups. New `apps/core-service/src/logging/config.ts`
+(`loadLoggingConfig`) reads `LOG_DIR`, defaulting to `./data/logs` — the
+same relative-path convention as `DB_PATH`'s `./data/tare.sqlite` default,
+already inside the `../data:/app/data` bind mount in
+`docker/docker-compose.yml`, so no new volume mount was needed for the log
+file to persist across a container restart/recreation and to get picked up
+by whatever backup process ends up covering `data/`. See
+docs/plans/2026-12-25-core-service-file-logging-plan.md (now deleted, per
+the development-workflow rule below) for the planning discussion.
+
+Verified via the Alpine container: `build`/`typecheck` clean for
+`@tare/shared`/`@tare/core-service`; `lint` clean except the
+already-documented pre-existing `.scratch-query.js` errors and 2 unrelated
+pre-existing `admin-ui` fast-refresh warnings; `test` 564/565 core-service
+full run, the 1 failure (`seed-new-users-20261215.test.ts`'s bcrypt-hashing
+test timing out at 5000ms) confirmed non-reproducing — a new, container-
+CPU-load flake in the same family as the already-documented
+`beforeEach`/`createDb` hook-timeout flakes, not related to this change —
+by re-running that file in isolation alongside the 2 new
+`logging/config.test.ts` tests, 6/6. **Implemented and verified, not yet
+committed or deployed to any production install.**
+
+Side note on this verification run: the Alpine container's `npm install`
+hit `ENOTDIR`/`ENOENT` errors creating the root `/app/node_modules`
+directory through the `../data`-style Windows bind mount — a Docker
+Desktop/WSL2 bind-mount metadata cache desync (inconsistent `stat`/`mkdir`
+results for the same path across runs), not a code issue, but a new
+variant of the same bind-mount fragility already documented for this
+install (the 2026-10-31 WAL incident write-up). Worked around by mounting
+a plain Docker named volume at `/app/node_modules` instead of letting npm
+create it through the bind mount, leaving the nested `apps/*/node_modules`
+on the bind mount as before. This means the repo's root `node_modules` on
+this Windows host is, as of this verification, only inside that named
+Docker volume, not on the host filesystem — per this file's own
+"don't mix environments without a clean reinstall" rule, a native Windows
+`npm install` (needed before any `print-bridge`/`scale-bridge` work) should
+delete `node_modules` everywhere and reinstall clean first, same as
+always, and per this machine's own previously-noted toolchain gap that
+still needs Python/VS Build Tools installed before a native `better-
+sqlite3` build succeeds.
+
 `npm run lint`, `npm run typecheck`, `npm run test`, and `npm run build` all
 passed from the repo root as of the last phases merged; re-verify rather
 than trusting this note once new work lands.
