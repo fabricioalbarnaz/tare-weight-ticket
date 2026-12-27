@@ -1000,6 +1000,74 @@ test; `TicketDetailPage.test.tsx`, which has the 2 new tests for this
 feature, passed cleanly on the full run, 11/11). **Implemented and
 verified, not yet committed or deployed to any production install.**
 
+**AI plate-verification check for low-confidence characters (2026-12-22):**
+whenever a camera reading (entrance or exit) carries a character with
+confidence below a configurable threshold
+(`CONFIABILITY_CHARACTER_TO_ACTIVATE_AI` — no business-meaningful default,
+unset/non-numeric falls back to `0`, which in practice disables the check
+until explicitly set) and plate-normalization
+(`domain/plate-normalization.ts`) didn't already correct the reading, the
+camera's own `licensePlatePicture` image for that reading is sent to
+Claude (`packages/shared/src/claude.ts`'s `ClaudeService`, which gained
+image + `effort` support for this) with a fixed prompt asking it to read
+the plate; only the low-confidence character position(s) are replaced if
+Claude's answer differs there — the rest of the plate is left exactly as
+the camera read it. Runs in the same position as plate-normalization
+itself (before the confidence gate, debounce, preemption, and ticket
+matching), so a correction here drives the rest of the reading's flow
+too, on both entrance and exit. If Claude's response isn't a recognized
+plate format (`domain/plate.ts`'s `isValidPlateFormat`) or is a different
+length than the camera's own read, it's ignored entirely (logged only, no
+correction). Errors calling the API never block the flow — logged and
+skipped. A new `ai_plate_verification` raw-events row records whether the
+plate was corrected or not, for investigation only — not surfaced in the
+Admin UI. `server.ts` constructs `ClaudeService` defensively from
+`CLAUDE_API_TOKEN`/`CLAUDE_MODEL` — either missing or invalid logs a
+warning and falls back to `null` (feature silently disabled), never
+blocks startup. Model and effort (`claude-opus-5-5`, `effort: medium`)
+were both the user's explicit choice. See
+`docs/plans/2026-12-22-ai-plate-verification-plan.md` (now deleted, per
+the development-workflow rule below) for the planning discussion.
+Verified via the Alpine container at implementation time
+(`lint`/`typecheck`/`build` clean; `test` — full-suite run hit 8 of the
+already-documented pre-existing container-load `beforeEach`/`createDb`
+hook-timeout flakes, confirmed non-reproducing by re-running all 8
+affected files in isolation, 72/72 in `camera/routes.test.ts` including
+the 4 new tests).
+
+**Redeploy (2026-12-22):** the AI plate-verification feature above (no
+schema change) was deployed to this production install, together with
+setting `CLAUDE_MODEL=claude-opus-5-5`/
+`CONFIABILITY_CHARACTER_TO_ACTIVATE_AI=95` in `.env` for the first time
+(both required for the feature above to actually activate — `.env` already
+had a valid `CLAUDE_API_TOKEN`, confirmed with a real API call against
+`api.anthropic.com` from both the host and the running container before
+this deploy, no network/firewall block). Also picked up in the same
+rebuild (since `env_file` reloads the whole `.env` on container
+recreation, not just the two new vars): `SCALE_MIN_VALID_WEIGHT_KG` had
+already been changed on disk from `5000` to `3000` outside this session
+before this deploy — flagged to the user as a real behavior change
+bundled into this deploy, confirmed intentional. Verified natively on
+Windows, not the Alpine container — the sandboxed `docker run`
+verification command was refused by this session's own permission
+classifier, same as earlier in this session: `lint` clean except the
+already-documented pre-existing `.scratch-query.js` errors; `build`/
+`typecheck` clean across all workspaces; `test` core-service 563/563 +
+print-bridge 15/15 + scale-bridge 11/11, no flake; `admin-ui` 62/65 with
+`--max-workers=2`, the 3 failures being the already-documented
+pre-existing `ConfigPage.test.tsx` `EventSource is not defined` jsdom
+race, re-confirmed non-reproducing-elsewhere by re-running that file in
+isolation. Live `tare.sqlite` backed up online (`better-sqlite3`
+`.backup()`, `integrity_check` ok) to
+`data/backup-before-rebuild-20261222/tare.online-backup.sqlite` and the
+prior image tagged `docker-core-service:rollback-20261222` before
+rebuilding. Post-deploy: container healthy, `/health` 200,
+`CLAUDE_MODEL`/`CONFIABILITY_CHARACTER_TO_ACTIVATE_AI`/
+`SCALE_MIN_VALID_WEIGHT_KG` all confirmed live inside the container, no
+`ClaudeService not configured` warning in startup logs (construction
+succeeded), ticket count unchanged (1648 / last id 1653), no errors in
+startup logs.
+
 **Core Service writes its logs to a file too, not just stdout
 (2026-12-25).** While designing a backup routine for this install with the
 user, it came up that `core-service` only ever logged to stdout — captured
