@@ -90,15 +90,16 @@ describe('getNextRunAt', () => {
 });
 
 describe('performBackup', () => {
-  it('writes one snapshot file into backupDir, creating it if missing', async () => {
+  it('writes one snapshot file into backupDir, creating it if missing, and returns its path', async () => {
     openTempDb();
     const dir = tempBackupDir();
 
-    await performBackup(openSqlite!, { backupDir: dir, retentionCount: 14 }, silentLogger);
+    const destPath = await performBackup(openSqlite!, { backupDir: dir, retentionCount: 14 }, silentLogger);
 
     const files = await listBackupFiles(dir);
     expect(files).toHaveLength(1);
     expect(files[0]).toMatch(/^tare-.*\.sqlite$/);
+    expect(destPath).toBe(path.join(dir, files[0]));
 
     const stat = await fs.stat(path.join(dir, files[0]));
     expect(stat.size).toBeGreaterThan(0);
@@ -169,6 +170,30 @@ describe('startBackupScheduler', () => {
     await vi.advanceTimersByTimeAsync(ONE_DAY_MS); // to the next day's 03:00
     await waitForReschedule(scheduler, secondRunAt);
     expect(await listBackupFiles(dir)).toHaveLength(2);
+
+    scheduler.stop();
+  });
+
+  it('calls onBackupWritten with the new snapshot path after a successful run', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(new Date(2026, 0, 1, 1, 0, 0, 0));
+
+    openTempDb();
+    const dir = tempBackupDir();
+    const onBackupWritten = vi.fn();
+    const scheduler = startBackupScheduler(
+      openSqlite!,
+      { backupDir: dir, scheduledTime: '03:00', retentionCount: 14 },
+      silentLogger,
+      onBackupWritten,
+    );
+
+    const firstRunAt = scheduler.getNextRunAt();
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1000); // to 03:00
+    await waitForReschedule(scheduler, firstRunAt);
+
+    const files = await listBackupFiles(dir);
+    expect(onBackupWritten).toHaveBeenCalledWith(path.join(dir, files[0]));
 
     scheduler.stop();
   });

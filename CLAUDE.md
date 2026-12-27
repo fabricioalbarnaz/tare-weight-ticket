@@ -1128,6 +1128,44 @@ uses: `vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })`.
 Worth remembering for any future test mixing fake timers with a native
 addon's async API.
 
+**Daily DB backup and logs also uploaded to Cloudflare R2 (2026-12-27).**
+The user chose R2 (S3-compatible, free egress, 10GB free tier) over the
+other cloud-storage options discussed and asked for the base structure
+that sends the day's logs and the DB backup there. New
+`apps/core-service/src/cloud-backup/`: `r2-client.ts`'s `R2Client` wraps
+`@aws-sdk/client-s3` (pure JS, no native toolchain) pointed at R2's
+S3-compatible endpoint (`https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com`,
+`region: 'auto'`) — throws in the constructor if any of
+`R2_ACCOUNT_ID`/`R2_ACCESS_KEY_ID`/`R2_SECRET_ACCESS_KEY`/`R2_BUCKET` is
+missing, caught at startup in `server.ts` exactly like `ClaudeService`, so
+an unconfigured R2 only disables cloud upload (logged once) and never
+blocks the local backup or startup. `upload.ts`'s
+`uploadDailyArtifactsToR2` uploads one file under `backups/<filename>`
+plus every file currently under `LOG_DIR` under `logs/<filename>`,
+per-file try/catch so one failed upload never blocks the rest or the
+local backup it rides along with.
+
+Deliberately simple "base structure," per the user's own framing: no
+attempt to figure out which rotated pino-roll log file belongs to which
+calendar day — every run just re-uploads whatever's currently on disk,
+which harmlessly overwrites the same R2 key while a file is still
+changing (the active log) and becomes a no-op once a file stops changing
+(a rotated-out log, or an old backup already past local retention).
+`backup/scheduler.ts`'s `performBackup` now returns the snapshot's path
+(`string | undefined`, `undefined` on a failed write) instead of `void`,
+and `startBackupScheduler` gained an optional 4th argument,
+`onBackupWritten`, called with that path after each successful run —
+`scheduler.ts` itself still knows nothing about R2; `server.ts` wires the
+callback to `uploadDailyArtifactsToR2`. See
+docs/plans/2026-12-27-r2-cloud-backup-plan.md (now deleted, per the
+development-workflow rule below) for the planning discussion.
+
+Verified via the Alpine container: `build`/`typecheck` clean for
+`@tare/shared`/`@tare/core-service`; `lint` clean except the
+already-documented pre-existing issues; `test` core-service 591/591,
+no flake. **Implemented and verified, not yet committed or deployed to
+any production install.**
+
 `npm run lint`, `npm run typecheck`, `npm run test`, and `npm run build` all
 passed from the repo root as of the last phases merged; re-verify rather
 than trusting this note once new work lands.

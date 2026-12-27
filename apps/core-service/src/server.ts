@@ -18,6 +18,8 @@ import { loadAdminConfig } from './admin/config.js';
 import { loadLoggingConfig } from './logging/config.js';
 import { loadBackupConfig } from './backup/config.js';
 import { startBackupScheduler } from './backup/scheduler.js';
+import { R2Client } from './cloud-backup/r2-client.js';
+import { uploadDailyArtifactsToR2 } from './cloud-backup/upload.js';
 
 const port = Number(process.env.PORT ?? 3000);
 const dbPath = process.env.DB_PATH ?? './data/tare.sqlite';
@@ -90,8 +92,23 @@ seedNewUsers20261215(db);
 // data/ folder as tare.sqlite/logs/camera-images; point it elsewhere the
 // same way as CAMERA_IMAGES_DIR/CAMERA_IMAGES_HOST_DIR, via a dedicated
 // bind mount in docker/docker-compose.yml.
+//
+// Missing R2_ACCOUNT_ID/R2_ACCESS_KEY_ID/R2_SECRET_ACCESS_KEY/R2_BUCKET
+// only disables the Cloudflare R2 upload step below — same pattern as
+// ClaudeService — never blocks the local backup itself or startup.
+let r2Client: R2Client | null = null;
+try {
+  r2Client = new R2Client();
+} catch (err) {
+  logger.warn({ err }, 'cloud-backup: R2Client not configured, cloud backup upload disabled');
+}
+
 const backupConfig = loadBackupConfig();
-startBackupScheduler(sqlite, backupConfig, logger.child({ component: 'db-backup' }));
+const cloudBackupLogger = logger.child({ component: 'cloud-backup' });
+startBackupScheduler(sqlite, backupConfig, logger.child({ component: 'db-backup' }), async (destPath) => {
+  if (!r2Client) return;
+  await uploadDailyArtifactsToR2(r2Client, { backupFilePath: destPath, logDir: loggingConfig.logDir }, cloudBackupLogger);
+});
 
 const scaleConfig = loadScaleConfig();
 const scaleClient = createTcpScaleClient({

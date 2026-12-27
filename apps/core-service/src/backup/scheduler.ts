@@ -15,13 +15,15 @@ const ONE_DAY_MS = 24 * 60 * 60 * 1000;
  * `config.backupDir`, then deletes the oldest snapshots beyond
  * `config.retentionCount`. Safe to call while the database is being read
  * and written — that's the whole point of using this API instead of a
- * plain file copy.
+ * plain file copy. Returns the written file's path, or `undefined` if the
+ * write itself failed (logged, never thrown — pruning is skipped too in
+ * that case, since there's nothing new to make room for).
  */
 export async function performBackup(
   sqlite: Database.Database,
   config: Pick<BackupConfig, 'backupDir' | 'retentionCount'>,
   logger: FastifyBaseLogger,
-): Promise<void> {
+): Promise<string | undefined> {
   await fs.mkdir(config.backupDir, { recursive: true });
 
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -32,10 +34,11 @@ export async function performBackup(
     logger.info({ destPath }, 'db-backup: wrote snapshot');
   } catch (err) {
     logger.error({ err, destPath }, 'db-backup: failed to write snapshot');
-    return;
+    return undefined;
   }
 
   await pruneOldBackups(config.backupDir, config.retentionCount, logger);
+  return destPath;
 }
 
 async function pruneOldBackups(backupDir: string, retentionCount: number, logger: FastifyBaseLogger): Promise<void> {
@@ -87,11 +90,17 @@ export interface BackupScheduler {
  * away, and logs it — so a broken schedule is loud (a thrown error at
  * startup, or in the logs after a bug), not a silent no-op, per the
  * user's explicit request to verify the schedule on every startup.
+ *
+ * `onBackupWritten`, when given, is called with the new snapshot's path
+ * after each successful run (skipped entirely if the write failed) — used
+ * by `server.ts` to also push that file to R2 (`cloud-backup/upload.ts`)
+ * without this module needing to know anything about that.
  */
 export function startBackupScheduler(
   sqlite: Database.Database,
   config: BackupConfig,
   logger: FastifyBaseLogger,
+  onBackupWritten?: (destPath: string) => void | Promise<void>,
 ): BackupScheduler {
   let timer: NodeJS.Timeout;
   let nextRunAt: Date;
@@ -118,6 +127,9 @@ export function startBackupScheduler(
 
   function runThenReschedule(): void {
     performBackup(sqlite, config, logger)
+      .then((destPath) => {
+        if (destPath) return onBackupWritten?.(destPath);
+      })
       .catch((err) => {
         logger.error({ err }, 'db-backup: unexpected error running scheduled backup');
       })
